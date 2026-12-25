@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <meta name="theme-color" content="#0F766E" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GRAVIX TECH — Verified Digital Clinic OS, Smart Rx &amp; Direct OPD Booking</title>
+    <meta
+      name="description"
+      content="GRAVIX TECH is a verified digital clinic operating system for doctors, clinics and hospitals in India. Enable direct OPD booking, Smart Rx digital prescriptions, QR prescription verification and DPDP-compliant patient records."
+    />
+    <meta
+      name="keywords"
+      content="GRAVIX TECH, digital clinic software India, online OPD booking, Smart Rx, digital prescription software, QR prescription verification, clinic management software, hospital management system, doctor portal, patient portal, verified clinics India, healthcare SaaS India"
+    />
+    <meta
+      name="robots"
+      content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
+    />
+    <meta name="author" content="GRAVIX TECH" />
+    <link rel="canonical" href="https://gravixtech.in/" />
+    <meta property="og:site_name" content="GRAVIX TECH" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://gravixtech.in/" />
+    <meta
+      property="og:title"
+      content="GRAVIX TECH — Verified Digital Clinic OS, Smart Rx &amp; Direct OPD Booking"
+    />
+    <meta
+      property="og:description"
+      content="Verified digital clinic operating system for doctors, clinics and hospitals in India. Direct OPD booking, Smart Rx, QR prescription verification and DPDP-compliant patient records."
+    />
+    <meta property="og:image" content="https://gravixtech.in/icon-512.png" />
+    <meta property="og:image:alt" content="GRAVIX TECH logo" />
+    <meta property="og:locale" content="en_IN" />
+    <meta name="twitter:card" content="summary" />
+    <meta
+      name="twitter:title"
+      content="GRAVIX TECH — Verified Digital Clinic OS, Smart Rx &amp; Direct OPD Booking"
+    />
+    <meta
+      name="twitter:description"
+      content="Verified digital clinic operating system for doctors, clinics and hospitals in India. Direct OPD booking, Smart Rx, QR prescription verification and DPDP-compliant patient records."
+    />
+    <meta name="twitter:image" content="https://gravixtech.in/icon-512.png" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://gravixtech.in/#organization",
+            "name": "GRAVIX TECH",
+            "url": "https://gravixtech.in/",
+            "logo": {
+              "@type": "ImageObject",
+              "url": "https://gravixtech.in/icon-512.png"
+            }
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://gravixtech.in/#software",
+            "name": "GRAVIX TECH",
+            "url": "https://gravixtech.in/",
+            "description": "Verified digital clinic operating system for doctors, clinics and hospitals in India with direct OPD booking, Smart Rx digital prescriptions, QR prescription verification and DPDP-compliant patient records.",
+            "applicationCategory": "HealthApplication",
+            "operatingSystem": "Web",
+            "browserRequirements": "Requires JavaScript and a modern web browser",
+            "inLanguage": ["en-IN", "hi-IN", "mr-IN"],
+            "areaServed": {
+              "@type": "Country",
+              "name": "India"
+            },
+            "provider": {
+              "@id": "https://gravixtech.in/#organization"
+            },
+            "featureList": [
+              "Direct OPD booking",
+              "Smart Rx digital prescriptions",
+              "Public QR prescription verification",
+              "Verified clinic and hospital directory",
+              "Patient health records and family profiles",
+              "Doctor, clinic and receptionist workspaces",
+              "DPDP Act 2023 aligned privacy controls"
+            ]
+          },
+          {
+            "@type": "MedicalBusiness",
+            "@id": "https://gravixtech.in/#medical-business",
+            "name": "GRAVIX TECH",
+            "alternateName": "GRAVIX TECH Verified Digital Clinic OS",
+            "url": "https://gravixtech.in/",
+            "description": "GRAVIX TECH connects patients with verified doctors, clinics and hospitals across India for direct OPD booking, Smart Rx digital prescriptions and trusted health records.",
+            "image": "https://gravixtech.in/icon-512.png",
+            "logo": "https://gravixtech.in/icon-512.png",
+            "areaServed": {
+              "@type": "Country",
+              "name": "India"
+            },
+            "availableLanguage": ["English", "Hindi", "Marathi"],
+            "parentOrganization": {
+              "@id": "https://gravixtech.in/#organization"
+            },
+            "makesOffer": [
+              {
+                "@type": "Offer",
+                "itemOffered": {
+                  "@type": "Service",
+                  "name": "Direct OPD Booking"
+                }
+              },
+              {
+                "@type": "Offer",
+                "itemOffered": {
+                  "@type": "Service",
+                  "name": "Smart Rx Digital Prescriptions"
+                }
+              },
+              {
+                "@type": "Offer",
+                "itemOffered": {
+                  "@type": "Service",
+                  "name": "QR Prescription Verification"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('gravix_theme') || 'system';
+          var dark =
+            stored === 'dark' ||
+            (stored === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var root = document.documentElement;
+          root.classList.toggle('dark', dark);
+          root.dataset.theme = stored;
+          root.style.colorScheme = dark ? 'dark' : 'light';
+          var themeMeta = document.querySelector('meta[name="theme-color"]');
+          if (themeMeta) themeMeta.setAttribute('content', dark ? '#0B1220' : '#0F766E');
+        } catch (error) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

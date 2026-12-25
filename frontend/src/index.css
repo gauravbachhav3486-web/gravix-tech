@@ -1,0 +1,358 @@
+@import "tailwindcss";
+
+@layer base {
+  html, body, #root {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    font-family: 'Plus Jakarta Sans', 'Inter', 'Noto Sans Devanagari', 'Nirmala UI', 'Mangal', sans-serif;
+    background-color: #F3F6FA;
+    color: #26364A;
+    display: block;
+    line-height: 1.55;
+  }
+
+  html[lang='mr'] body,
+  html[lang='hi'] body {
+    line-height: 1.65;
+  }
+
+  html, body {
+    overflow-x: hidden;
+  }
+
+  @media (max-width: 767px) {
+    input:not([type='range']):not([type='checkbox']):not([type='radio']),
+    select,
+    textarea {
+      min-height: 40px;
+    }
+  }
+
+  *:focus-visible {
+    outline: 2px solid #16A6A1;
+    outline-offset: 2px;
+  }
+}
+
+@layer utilities {
+  .bg-exact-navy {
+    background-color: #142D4E !important;
+  }
+  .bg-exact-teal {
+    background-color: #16A6A1 !important;
+  }
+  .bg-exact-light {
+    background-color: #F3F6FA !important;
+  }
+  .bg-exact-white {
+    background-color: #FFFFFF !important;
+  }
+  .bg-exact-slate {
+    background-color: #26364A !important;
+  }
+  .text-exact-navy {
+    color: #142D4E !important;
+  }
+  .text-exact-teal {
+    color: #16A6A1 !important;
+  }
+  .text-exact-slate {
+    color: #26364A !important;
+  }
+
+  /* Card elevation standard */
+  .card {
+    @apply bg-white rounded-2xl border border-slate-200/80 shadow-[0_2px_10px_rgba(20,45,78,0.04)] hover:shadow-[0_6px_20px_rgba(20,45,78,0.07)] transition-all;
+  }
+
+  /* Tab active state */
+  .tab-active {
+    @apply bg-[#16A6A1] text-white font-semibold shadow-sm;
+  }
+
+  /* Status pill */
+  .status-pill {
+    @apply px-2.5 py-1 rounded text-xs font-medium;
+  }
+  .status-pill-teal {
+    @apply bg-[#16A6A1]/10 text-[#16A6A1];
+  }
+  .status-pill-navy {
+    @apply bg-[#142D4E]/10 text-[#142D4E];
+  }
+  .status-pill-red {
+    @apply bg-red-500/10 text-red-400;
+  }
+  .status-pill-green {
+    @apply bg-green-500/10 text-green-400;
+  }
+}
+
+@media screen {
+  html.dark {
+    color-scheme: dark;
+  }
+
+  html.dark,
+  html.dark body,
+  html.dark #root {
+    background-color: #0b1220 !important;
+    color: #e2e8f0 !important;
+  }
+
+  html.dark .bg-white,
+  html.dark .bg-exact-white {
+    background-color: #111827 !important;
+  }
+
+  html.dark .bg-\[\#F3F6FA\],
+  html.dark .bg-exact-light {
+    background-color: #0b1220 !important;
+  }
+
+  html.dark .bg-\[\#F8FAFC\],
+  html.dark .bg-\[\#F1F5F9\],
+  html.dark .bg-slate-50 {
+    background-color: #0f172a !important;
+  }
+
+  html.dark .bg-slate-100 {
+    background-color: #1e293b !important;
+  }
+
+  html.dark .bg-slate-200 {
+    background-color: #334155 !important;
+  }
+
+  html.dark .bg-white\/70 {
+    background-color: rgba(17, 24, 39, 0.78) !important;
+  }
+
+  html.dark .bg-white\/80,
+  html.dark .bg-white\/85,
+  html.dark .bg-white\/95 {
+    background-color: rgba(17, 24, 39, 0.92) !important;
+  }
+
+  html.dark .text-\[\#142D4E\],
+  html.dark .text-\[\#0F172A\],
+  html.dark .text-exact-navy,
+  html.dark .text-slate-900,
+  html.dark .text-slate-800,
+  html.dark .text-slate-700 {
+    color: #f1f5f9 !important;
+  }
+
+  html.dark .text-\[\#26364A\],
+  html.dark .text-exact-slate,
+  html.dark .text-slate-600 {
+    color: #cbd5e1 !important;
+  }
+
+  html.dark .text-slate-500 {
+    color: #94a3b8 !important;
+  }
+
+  html.dark .text-\[\#16A6A1\],
+  html.dark .text-exact-teal {
+    color: #2dd4bf !important;
+  }
+
+  html.dark .text-\[\#0F766E\] {
+    color: #5eead4 !important;
+  }
+
+  html.dark .border-slate-100,
+  html.dark .border-slate-200,
+  html.dark .border-slate-200\/80,
+  html.dark .border-slate-300 {
+    border-color: #334155 !important;
+  }
+
+  html.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]) {
+    border-color: #1e293b !important;
+  }
+
+  html.dark .bg-emerald-50 {
+    background-color: rgba(6, 78, 59, 0.36) !important;
+  }
+
+  html.dark .text-emerald-800 {
+    color: #6ee7b7 !important;
+  }
+
+  html.dark .border-emerald-200 {
+    border-color: rgba(52, 211, 153, 0.36) !important;
+  }
+
+  html.dark .bg-amber-50,
+  html.dark .bg-amber-100 {
+    background-color: rgba(120, 53, 15, 0.36) !important;
+  }
+
+  html.dark .text-amber-800,
+  html.dark .text-amber-900 {
+    color: #fcd34d !important;
+  }
+
+  html.dark .border-amber-300 {
+    border-color: rgba(251, 191, 36, 0.36) !important;
+  }
+
+  html.dark .bg-red-50 {
+    background-color: rgba(127, 29, 29, 0.34) !important;
+  }
+
+  html.dark .text-red-700,
+  html.dark .text-red-800 {
+    color: #fca5a5 !important;
+  }
+
+  html.dark .border-red-200,
+  html.dark .border-red-300 {
+    border-color: rgba(248, 113, 113, 0.36) !important;
+  }
+
+  html.dark .bg-sky-50 {
+    background-color: rgba(12, 74, 110, 0.36) !important;
+  }
+
+  html.dark input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  html.dark select,
+  html.dark textarea {
+    background-color: #0f172a;
+    border-color: #334155;
+    color: #f1f5f9;
+  }
+
+  html.dark input::placeholder,
+  html.dark textarea::placeholder {
+    color: #64748b;
+  }
+
+  html.dark .hover\:bg-slate-50:hover,
+  html.dark .hover\:bg-slate-100:hover,
+  html.dark .hover\:bg-\[\#F3F6FA\]:hover {
+    background-color: #1e293b !important;
+  }
+
+  html.dark .hover\:bg-red-50:hover {
+    background-color: rgba(127, 29, 29, 0.34) !important;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    html.theme-ready body,
+    html.theme-ready #root,
+    html.theme-ready header,
+    html.theme-ready aside,
+    html.theme-ready main,
+    html.theme-ready footer,
+    html.theme-ready .bg-white {
+      transition:
+        background-color 220ms ease,
+        border-color 220ms ease,
+        color 220ms ease;
+    }
+  }
+}
+
+/* Card readability across every portal */
+.rounded-2xl.bg-white,
+.rounded-xl.bg-white {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+/* A4 print sheets — only .print-sheet content is printed */
+@media print {
+  @page {
+    size: A4;
+    margin: 10mm;
+  }
+
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+
+  .print-sheet,
+  .print-sheet *,
+  #rx-letterhead,
+  #rx-letterhead * {
+    visibility: visible;
+  }
+
+  .print-overlay,
+  .print-panel {
+    position: static !important;
+    inset: auto !important;
+    width: 100% !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    z-index: auto !important;
+  }
+
+  .print-sheet {
+    display: block !important;
+    position: absolute !important;
+    left: 0 !important;
+    right: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: 190mm !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    border: 1px solid #94a3b8 !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    color: #111827 !important;
+  }
+
+  .print-sheet * {
+    color: #111827 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+
+  #rx-letterhead {
+    display: block !important;
+    position: absolute !important;
+    left: 0 !important;
+    right: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: 190mm !important;
+    margin: 0 auto !important;
+    border: 1px solid #94a3b8 !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+
+  #rx-letterhead * {
+    color: #111827 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+}

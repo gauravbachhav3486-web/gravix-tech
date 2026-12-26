@@ -91,7 +91,10 @@ class Padhav2PrescriptionTests(TestCase):
             {'q': 'Dolo', 'mode': 'IN_CLINIC'},
         )
         self.assertEqual(response.status_code, 200)
-        self.assertEqual([item['brand_name'] for item in response.data], ['Dolo 650'])
+        names = [item['brand_name'] for item in response.data]
+        self.assertIn('Dolo 650', names)
+        self.assertTrue(all(item['is_registered'] for item in response.data))
+        self.assertEqual(response.data[0]['regulatory_authority'], 'CDSCO India')
 
         online = allopathy.get(
             '/api/consultations/medicines/search/',
@@ -111,7 +114,7 @@ class Padhav2PrescriptionTests(TestCase):
             '/api/consultations/medicines/search/',
             {'q': 'Arnica', 'mode': 'IN_CLINIC'},
         )
-        self.assertEqual(arnica.data[0]['brand_name'], 'Arnica Montana 30C')
+        self.assertIn('Arnica Montana 30C', [item['brand_name'] for item in arnica.data])
 
     def test_favorite_medicines_are_one_tap_and_doctor_scoped(self):
         medicine = MedicineCatalog.objects.get(

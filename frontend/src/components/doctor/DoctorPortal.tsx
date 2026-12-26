@@ -80,9 +80,159 @@ type QueuePatient = {
   consultationMode?: string
 }
 
+type DirectoryPatient = {
+  id: string
+  name: string
+  phone: string
+  age: number | null
+  gender: string
+  blood_group: string
+  allergies: string
+  total_visits: number
+  last_visit: string | null
+}
+
+type DirectoryMedicine = {
+  medicine: string
+  dosage: string
+  duration: string
+  timing: string
+  instructions: string
+  generic_salt: string
+}
+
+type DirectoryPrescription = {
+  id: string
+  rx_code: string
+  issued_at: string | null
+  medical_system: string
+  symptoms: string[]
+  diagnosis_notes: string
+  advised_tests: string[]
+  medicines: DirectoryMedicine[]
+  dosage: string
+  duration: string
+  instructions: string
+}
+
+type DirectoryReport = {
+  id: string
+  title: string
+  file_name: string
+  report_type: string
+  report_type_display: string
+  uploaded_at: string | null
+  file_url: string
+  preview_url: string
+  plain_language_summary: string
+  ai_summary_translations: Record<string, string>
+  is_doctor_reviewed: boolean
+  doctor_clinical_note: string
+}
+
+type DirectoryRecords = {
+  patient: DirectoryPatient
+  prescriptions: DirectoryPrescription[]
+  reports: DirectoryReport[]
+}
+
 type Specialty = 'Allopathy' | 'Homeopathy' | 'Ortho' | 'Surgeon'
 
 type ConsultationMode = 'IN_CLINIC' | 'ONLINE'
+
+type BillingCycleKey = 'MONTHLY' | 'HALF_YEARLY' | 'ANNUAL'
+
+type SubscriptionTierKey = 'STARTER' | 'PRO' | 'HOSPITAL'
+
+type DoctorSubscription = {
+  subscription_tier: 'TRIAL' | SubscriptionTierKey
+  subscription_tier_display: string
+  billing_cycle: 'TRIAL' | BillingCycleKey
+  billing_cycle_display: string
+  trial_ends_at: string | null
+  trial_days_remaining: number
+  subscription_expires_at: string | null
+  subscription_status: 'ACTIVE' | 'EXPIRED'
+  subscription_status_display: string
+  subscription_active: boolean
+}
+
+type RazorpayOrder = {
+  key_id: string
+  order_id: string
+  amount: number
+  currency: string
+  tier: SubscriptionTierKey
+  cycle: BillingCycleKey
+  plan_name: string
+  amount_inr: number
+  days: number
+}
+
+const SUBSCRIPTION_CYCLES: {
+  key: BillingCycleKey
+  label: TranslationKey
+  suffix: TranslationKey
+  short: TranslationKey
+}[] = [
+  { key: 'MONTHLY', label: 'Monthly', suffix: '/mo', short: '/mo' },
+  { key: 'HALF_YEARLY', label: '6 Months', suffix: '/ 6 mo', short: '/ 6 mo' },
+  { key: 'ANNUAL', label: '1 Year', suffix: '/ yr', short: '/ yr' },
+]
+
+const SUBSCRIPTION_PLANS: {
+  tier: SubscriptionTierKey
+  name: TranslationKey
+  description: TranslationKey
+  features: TranslationKey[]
+  prices: Record<BillingCycleKey, number>
+  popular?: boolean
+}[] = [
+  {
+    tier: 'STARTER',
+    name: 'Clinic Starter',
+    description: 'Clinic Starter for independent doctors',
+    features: [
+      'Branded /c/:slug clinic page',
+      '10-Second Smart Rx Pad',
+      'Digital signature and round stamp',
+      'Direct Clinic UPI (0% Commission)',
+    ],
+    prices: { MONTHLY: 199, HALF_YEARLY: 499, ANNUAL: 799 },
+  },
+  {
+    tier: 'PRO',
+    name: 'Clinic Pro',
+    description: 'Clinic Pro for growing practices',
+    features: [
+      'Everything in Clinic Starter',
+      'Privacy-safe audit logs and DPDP controls',
+      'Refund escalation and grievance resolution',
+      'Priority support and custom domain setup',
+    ],
+    prices: { MONTHLY: 299, HALF_YEARLY: 699, ANNUAL: 999 },
+    popular: true,
+  },
+  {
+    tier: 'HOSPITAL',
+    name: 'Hospital Hub',
+    description: 'Hospital Hub for multi-doctor hospitals',
+    features: [
+      'Everything in Clinic Pro',
+      'Dedicated RECEPTIONIST desk accounts',
+      'Multi-doctor OPD queue',
+      'Hospital-grade role and privacy controls',
+    ],
+    prices: { MONTHLY: 499, HALF_YEARLY: 799, ANNUAL: 999 },
+  },
+]
+
+const formatSubscriptionDate = (value: string | null): string => {
+  if (!value) return '—'
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime())) return '—'
+  return parsed.toLocaleDateString()
+}
 
 type RxLine = {
   id: number
@@ -319,8 +469,10 @@ const grievanceStatus = (status: string): DoctorIssue['status'] => {
 
 const TABS = [
   { key: 'opd', label: "Today's OPD" },
+  { key: 'patients', label: 'Patients & Records' },
   { key: 'clinic', label: 'Clinic & Hospital' },
   { key: 'accounts', label: 'Accounts & Vault' },
+  { key: 'subscription', label: 'Subscription & Plans' },
 ]
 
 const STATUS_META: Record<QueueStatus, { label: string; classes: string }> = {
@@ -605,7 +757,9 @@ const KneeXRay = () => {
 
 const DoctorPortal = () => {
   const { lang, setLang, t, tStatus } = useLanguage()
-  const [workspaceTab, setWorkspaceTab] = useState<'opd' | 'clinic' | 'accounts'>('opd')
+  const [workspaceTab, setWorkspaceTab] = useState<
+    'opd' | 'patients' | 'clinic' | 'accounts' | 'subscription'
+  >('opd')
   const [clinicalDrawerOpen, setClinicalDrawerOpen] = useState(false)
 
   useEffect(() => {
@@ -620,7 +774,8 @@ const DoctorPortal = () => {
   const setTab = (next: string) => {
     setTabState(next)
     if (next === 'clinic') setWorkspaceTab('clinic')
-    else if (next === 'plans' || next === 'audit-logs' || next === 'report-issue') setWorkspaceTab('accounts')
+    else if (next === 'plans') setWorkspaceTab('subscription')
+    else if (next === 'audit-logs' || next === 'report-issue') setWorkspaceTab('clinic')
     else setWorkspaceTab('opd')
     if (next === 'consult-room' || next === 'timeline' || next === 'rx-builder') setClinicalDrawerOpen(true)
     if (next === 'queue' || next === 'overview') setClinicalDrawerOpen(false)
@@ -632,8 +787,20 @@ const DoctorPortal = () => {
       setClinicalDrawerOpen(false)
       return
     }
+    if (next === 'patients') {
+      setWorkspaceTab('patients')
+      setTabState('patients')
+      setClinicalDrawerOpen(false)
+      return
+    }
     if (next === 'accounts') {
       setWorkspaceTab('accounts')
+      setTabState('overview')
+      setClinicalDrawerOpen(false)
+      return
+    }
+    if (next === 'subscription') {
+      setWorkspaceTab('subscription')
       setTabState('plans')
       setClinicalDrawerOpen(false)
       return
@@ -644,6 +811,12 @@ const DoctorPortal = () => {
   }
 
   const [showClinicQr, setShowClinicQr] = useState(false)
+  const [directoryPatients, setDirectoryPatients] = useState<DirectoryPatient[]>([])
+  const [directoryQuery, setDirectoryQuery] = useState('')
+  const [selectedDirectoryId, setSelectedDirectoryId] = useState('')
+  const [directoryRecords, setDirectoryRecords] = useState<DirectoryRecords | null>(null)
+  const [directoryLoading, setDirectoryLoading] = useState(false)
+  const [directoryError, setDirectoryError] = useState('')
 
   const [queue, setQueue] = useState<QueuePatient[]>([
     {
@@ -755,6 +928,22 @@ const DoctorPortal = () => {
   const [liveConsentLocked, setLiveConsentLocked] = useState(false)
   const [liveNotice, setLiveNotice] = useState('')
   const [verificationSubmitting, setVerificationSubmitting] = useState(false)
+  const [subscription, setSubscription] = useState<DoctorSubscription | null>(null)
+  const [subscriptionCardCycles, setSubscriptionCardCycles] = useState<
+    Record<SubscriptionTierKey, BillingCycleKey>
+  >({
+    STARTER: 'ANNUAL',
+    PRO: 'ANNUAL',
+    HOSPITAL: 'ANNUAL',
+  })
+  const [subscriptionModal, setSubscriptionModal] = useState<{
+    tier: SubscriptionTierKey
+    cycle: BillingCycleKey
+  } | null>(null)
+  const [paymentRefDraft, setPaymentRefDraft] = useState('')
+  const [razorpayOrder, setRazorpayOrder] = useState<RazorpayOrder | null>(null)
+  const [subscriptionBusy, setSubscriptionBusy] = useState(false)
+  const [subscriptionNotice, setSubscriptionNotice] = useState<Notice | null>(null)
   const [workspace, setWorkspace] = useState<ClinicWorkspace | null>(null)
   const [workspaceDraft, setWorkspaceDraft] = useState<ClinicDraft | null>(null)
   const [workspaceNotice, setWorkspaceNotice] = useState<Notice | null>(null)
@@ -844,6 +1033,189 @@ const DoctorPortal = () => {
       })
     }
   }
+
+  const loadSubscription = async () => {
+    try {
+      const payload = await apiRequest<DoctorSubscription>('/doctors/subscription/', {
+        role: 'DOCTOR',
+      })
+      setSubscription(payload)
+    } catch {
+      setSubscription(null)
+    }
+  }
+
+  const selectSubscriptionCardCycle = (
+    tier: SubscriptionTierKey,
+    cycle: BillingCycleKey
+  ) => {
+    setSubscriptionCardCycles((current) => ({ ...current, [tier]: cycle }))
+  }
+
+  const readPendingSubscriptionPlan = (): {
+    tier: SubscriptionTierKey
+    cycle: BillingCycleKey
+  } | null => {
+    const params = new URLSearchParams(window.location.search)
+    let tier = (params.get('plan') || '').toUpperCase()
+    let cycle = (params.get('cycle') || '').toUpperCase()
+    if (!tier || !cycle) {
+      try {
+        const stored = sessionStorage.getItem('gravix_pending_plan')
+        if (stored) {
+          const parsed = JSON.parse(stored) as { tier?: string; cycle?: string }
+          tier = (parsed.tier || tier).toUpperCase()
+          cycle = (parsed.cycle || cycle).toUpperCase()
+          sessionStorage.removeItem('gravix_pending_plan')
+        }
+      } catch {
+        return null
+      }
+    }
+    const validTiers: string[] = ['STARTER', 'PRO', 'HOSPITAL']
+    const validCycles: string[] = ['MONTHLY', 'HALF_YEARLY', 'ANNUAL']
+    if (!validTiers.includes(tier) || !validCycles.includes(cycle)) return null
+    return {
+      tier: tier as SubscriptionTierKey,
+      cycle: cycle as BillingCycleKey,
+    }
+  }
+
+  const openSubscriptionModal = (
+    tier: SubscriptionTierKey,
+    cycle: BillingCycleKey
+  ) => {
+    setSubscriptionModal({ tier, cycle })
+    setPaymentRefDraft('')
+    setRazorpayOrder(null)
+    setSubscriptionNotice(null)
+  }
+
+  const activateSubscription = async (extra?: {
+    razorpay_order_id?: string
+    razorpay_payment_id?: string
+    razorpay_signature?: string
+    payment_ref?: string
+  }) => {
+    if (!subscriptionModal || subscriptionBusy) return
+    const paymentRef = (extra?.payment_ref ?? paymentRefDraft).trim()
+    if (paymentRef.length < 4) {
+      setSubscriptionNotice({
+        text: t('Enter Razorpay / UPI payment reference'),
+        error: true,
+      })
+      return
+    }
+    setSubscriptionBusy(true)
+    setSubscriptionNotice(null)
+    try {
+      const payload = await apiRequest<DoctorSubscription>(
+        '/doctors/subscription/activate/',
+        {
+          method: 'POST',
+          role: 'DOCTOR',
+          body: {
+            tier: subscriptionModal.tier,
+            cycle: subscriptionModal.cycle,
+            razorpay_order_id: extra?.razorpay_order_id,
+            razorpay_payment_id: extra?.razorpay_payment_id,
+            razorpay_signature: extra?.razorpay_signature,
+            payment_ref: paymentRef,
+          },
+        }
+      )
+      setSubscription(payload)
+      setSubscriptionModal(null)
+      setPaymentRefDraft('')
+      setRazorpayOrder(null)
+      setToast('Subscription activated')
+    } catch (error) {
+      setSubscriptionNotice({
+        text:
+          error instanceof ApiError
+            ? error.message
+            : t('Could not activate subscription'),
+        error: true,
+      })
+    } finally {
+      setSubscriptionBusy(false)
+    }
+  }
+
+  const createRazorpayCheckout = async () => {
+    if (!subscriptionModal || subscriptionBusy) return
+    setSubscriptionBusy(true)
+    setSubscriptionNotice(null)
+    try {
+      const order = await apiRequest<RazorpayOrder>(
+        '/doctors/subscription/create-order/',
+        {
+          method: 'POST',
+          role: 'DOCTOR',
+          body: {
+            tier: subscriptionModal.tier,
+            cycle: subscriptionModal.cycle,
+          },
+        }
+      )
+      setRazorpayOrder(order)
+      const RazorpayCtor = (
+        window as unknown as {
+          Razorpay?: new (options: Record<string, unknown>) => { open: () => void }
+        }
+      ).Razorpay
+      if (!RazorpayCtor) {
+        setSubscriptionNotice({
+          text: t('Activate with UPI Reference'),
+          error: false,
+        })
+        return
+      }
+      const plan = SUBSCRIPTION_PLANS.find((item) => item.tier === order.tier)
+      new RazorpayCtor({
+        key: order.key_id,
+        amount: order.amount,
+        currency: order.currency,
+        name: 'GRAVIX TECH',
+        description: plan ? t(plan.name) : order.plan_name,
+        order_id: order.order_id,
+        prefill: { email: persona.email },
+        theme: { color: '#0F766E' },
+        handler: (response: {
+          razorpay_order_id?: string
+          razorpay_payment_id?: string
+          razorpay_signature?: string
+        }) => {
+          void activateSubscription({
+            payment_ref: response.razorpay_payment_id || order.order_id,
+            razorpay_order_id: response.razorpay_order_id,
+            razorpay_payment_id: response.razorpay_payment_id,
+            razorpay_signature: response.razorpay_signature,
+          })
+        },
+      }).open()
+    } catch (error) {
+      const unconfigured = error instanceof ApiError && error.status === 503
+      setSubscriptionNotice({
+        text: unconfigured
+          ? t('Razorpay is not configured yet. Enter a UPI reference to activate manually.')
+          : error instanceof ApiError
+            ? error.message
+            : t('Could not create Razorpay order'),
+        error: !unconfigured,
+      })
+    } finally {
+      setSubscriptionBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    const preset = readPendingSubscriptionPlan()
+    if (!preset) return
+    setWorkspaceTab('subscription')
+    selectSubscriptionCardCycle(preset.tier, preset.cycle)
+    openSubscriptionModal(preset.tier, preset.cycle)
+  }, [])
 
   const updateWorkspaceDraft = (patch: Partial<ClinicDraft>) => {
     setWorkspaceDraft((current) => (current ? { ...current, ...patch } : current))
@@ -1183,6 +1555,7 @@ const DoctorPortal = () => {
 
   useEffect(() => {
     void loadLiveDoctorData()
+    void loadSubscription()
     void loadClinicWorkspace()
     void loadDailyLedger()
     void loadRefundQueue()
@@ -2291,6 +2664,109 @@ const DoctorPortal = () => {
     return labels[action] ? t(labels[action]) : action.replaceAll('_', ' ')
   }
 
+  useEffect(() => {
+    if (workspaceTab !== 'patients') return
+    let cancelled = false
+    const loadDirectory = async () => {
+      setDirectoryLoading(true)
+      setDirectoryError('')
+      try {
+        const payload = await apiRequest<{ patients: DirectoryPatient[] }>(
+          `/doctors/my-patients/?q=${encodeURIComponent(directoryQuery)}`,
+          { role: 'DOCTOR' }
+        )
+        if (cancelled) return
+        setDirectoryPatients(payload.patients ?? [])
+        setSelectedDirectoryId((current) =>
+          payload.patients?.some((item) => item.id === current)
+            ? current
+            : payload.patients?.[0]?.id ?? ''
+        )
+      } catch (error) {
+        if (cancelled) return
+        setDirectoryPatients([])
+        setDirectoryError(
+          error instanceof ApiError ? error.message : 'Could not load patient directory.'
+        )
+      } finally {
+        if (!cancelled) setDirectoryLoading(false)
+      }
+    }
+    void loadDirectory()
+    return () => {
+      cancelled = true
+    }
+  }, [workspaceTab, directoryQuery])
+
+  useEffect(() => {
+    if (workspaceTab !== 'patients' || !selectedDirectoryId) {
+      setDirectoryRecords(null)
+      return
+    }
+    let cancelled = false
+    const loadRecords = async () => {
+      setDirectoryLoading(true)
+      setDirectoryError('')
+      try {
+        const payload = await apiRequest<DirectoryRecords>(
+          `/doctors/my-patients/${selectedDirectoryId}/records/`,
+          { role: 'DOCTOR' }
+        )
+        if (!cancelled) setDirectoryRecords(payload)
+      } catch (error) {
+        if (cancelled) return
+        setDirectoryRecords(null)
+        setDirectoryError(
+          error instanceof ApiError ? error.message : 'Could not load patient clinical records.'
+        )
+      } finally {
+        if (!cancelled) setDirectoryLoading(false)
+      }
+    }
+    void loadRecords()
+    return () => {
+      cancelled = true
+    }
+  }, [workspaceTab, selectedDirectoryId])
+
+  const formatDirectoryDate = (value: string | null) => {
+    if (!value) return '—'
+    if (value.includes('T')) return formatSharedRxDate(value)
+    return value
+  }
+
+  const localizedReportSummary = (report: DirectoryReport) =>
+    report.ai_summary_translations?.[lang] || report.plain_language_summary || ''
+
+  const handleDirectorySelect = (patientId: string) => {
+    setSelectedDirectoryId(patientId)
+    setDirectoryRecords(null)
+  }
+
+  const handlePrescribeNow = (patient: DirectoryPatient) => {
+    setLivePatientId(patient.id)
+    setLivePatientName(patient.name)
+    setLivePatientAge(patient.age ?? 0)
+    setLiveAllergies(patient.allergies ?? '')
+    setLiveConsentLocked(false)
+    setRxPatient(patient.name)
+    setTab('rx-builder')
+  }
+
+  const handleViewDirectoryReport = async (report: DirectoryReport) => {
+    try {
+      await downloadProtectedFile(report.file_url, report.file_name || `${report.title}.pdf`, {
+        role: 'DOCTOR',
+      })
+    } catch (error) {
+      setToast(
+        error instanceof ApiError
+          ? error.message
+          : t('Could not open the report file.')
+      )
+    }
+  }
+
   const todayPatients = completedToday + queue.length + (activePatient ? 1 : 0)
   const pendingAiReviews =
     liveReports.length > 0
@@ -2572,6 +3048,267 @@ const DoctorPortal = () => {
                 ))}
               </ul>
             </div>
+          </div>
+        </section>
+      )}
+
+      {workspaceTab === 'patients' && (
+        <section className="grid gap-6 lg:grid-cols-[minmax(280px,340px)_minmax(0,1fr)]">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <h3 className="text-base font-bold text-[#142D4E]">{t('Patient Directory')}</h3>
+            <p className="mt-1 text-xs text-slate-500">{t('Patients linked by visits, prescriptions, or consent')}</p>
+            <div className="relative mt-3">
+              <svg
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <path d="m16 16 4 4" />
+              </svg>
+              <input
+                type="search"
+                value={directoryQuery}
+                onChange={(event) => setDirectoryQuery(event.target.value)}
+                placeholder={t('Search by name or phone...')}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-3 text-sm text-slate-800 outline-none transition focus:border-[#16A6A1] focus:bg-white"
+              />
+            </div>
+            {directoryError && (
+              <p className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700">{directoryError}</p>
+            )}
+            <div className="mt-4 max-h-[70vh] space-y-2 overflow-y-auto pr-1">
+              {directoryLoading && directoryPatients.length === 0 ? (
+                <p className="py-8 text-center text-sm text-slate-400">{t('Loading patients...')}</p>
+              ) : directoryPatients.length === 0 ? (
+                <p className="py-8 text-center text-sm text-slate-400">{t('No patients found')}</p>
+              ) : (
+                directoryPatients.map((patient) => {
+                  const selected = patient.id === selectedDirectoryId
+                  return (
+                    <button
+                      key={patient.id}
+                      type="button"
+                      onClick={() => handleDirectorySelect(patient.id)}
+                      className={`w-full rounded-xl border p-3 text-left transition ${
+                        selected
+                          ? 'border-[#16A6A1] bg-[#16A6A1]/10 shadow-sm'
+                          : 'border-slate-200 bg-white hover:border-[#16A6A1]/50 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-sm font-bold text-[#142D4E]">{patient.name}</span>
+                        <span className="whitespace-nowrap rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                          {patient.age ? `${patient.age}${patient.gender ? ` / ${patient.gender}` : ''}` : patient.gender || '—'}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-500">{patient.phone || '—'}</p>
+                      <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                        <span>
+                          {patient.total_visits} {t('Visits')}
+                        </span>
+                        <span>•</span>
+                        <span>
+                          {t('Last visit')}: {formatDirectoryDate(patient.last_visit)}
+                        </span>
+                      </div>
+                      {patient.allergies ? (
+                        <span className="mt-2 inline-block rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
+                          {t('Allergies')}: {patient.allergies}
+                        </span>
+                      ) : null}
+                    </button>
+                  )
+                })
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h3 className="text-base font-bold text-[#142D4E]">{t('Clinical Records')}</h3>
+            {!directoryRecords ? (
+              <div className="flex min-h-[320px] flex-col items-center justify-center text-center">
+                <p className="text-sm text-slate-400">
+                  {directoryLoading ? t('Loading patient records...') : t('Select a patient to view records')}
+                </p>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-6">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h4 className="text-lg font-bold text-[#142D4E]">
+                        {directoryRecords.patient.name}
+                      </h4>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {directoryRecords.patient.age ? `${directoryRecords.patient.age} yrs` : '—'}
+                        {directoryRecords.patient.gender ? ` • ${directoryRecords.patient.gender}` : ''}
+                        {directoryRecords.patient.blood_group
+                          ? ` • ${t('Blood Group')}: ${directoryRecords.patient.blood_group}`
+                          : ''}
+                        {' • '}
+                        {directoryRecords.patient.total_visits} {t('Visits')}
+                        {' • '}
+                        {t('Last visit')}: {formatDirectoryDate(directoryRecords.patient.last_visit)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handlePrescribeNow(directoryRecords.patient)}
+                      className="rounded-xl bg-[#16A6A1] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#0F766E]"
+                    >
+                      {t('Prescribe Now')}
+                    </button>
+                  </div>
+                  <div className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                    {t('Allergies')}: {directoryRecords.patient.allergies || t('None recorded')}
+                  </div>
+                </div>
+
+                <div>
+                  <h4 className="text-sm font-bold uppercase tracking-wider text-[#0F766E]">
+                    {t('Medical & Lab Reports')} ({directoryRecords.reports.length})
+                  </h4>
+                  {directoryRecords.reports.length === 0 ? (
+                    <p className="mt-3 rounded-xl border border-dashed border-slate-200 px-4 py-6 text-center text-sm text-slate-400">
+                      {t('No medical or lab reports for this patient')}
+                    </p>
+                  ) : (
+                    <div className="mt-3 space-y-3">
+                      {directoryRecords.reports.map((report) => (
+                        <div
+                          key={report.id}
+                          className="rounded-xl border border-slate-200 p-4"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <p className="text-sm font-bold text-[#142D4E]">{report.title}</p>
+                              <p className="mt-0.5 text-xs text-slate-500">
+                                {report.report_type_display || report.report_type}
+                                {' • '}
+                                {formatDirectoryDate(report.uploaded_at)}
+                                {report.is_doctor_reviewed ? ` • ${t('Reviewed by doctor')}` : ''}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void handleViewDirectoryReport(report)}
+                              className="rounded-lg border border-[#16A6A1]/40 bg-[#16A6A1]/10 px-3 py-1.5 text-xs font-bold text-[#0F766E] transition hover:bg-[#16A6A1]/20"
+                            >
+                              {t('View Report')}
+                            </button>
+                          </div>
+                          {localizedReportSummary(report) ? (
+                            <div className="mt-3 rounded-lg bg-teal-50/70 p-3">
+                              <p className="text-[11px] font-bold uppercase tracking-wider text-[#0F766E]">
+                                {t('Plain-Language AI Summary')}
+                              </p>
+                              <p className="mt-1 text-xs leading-relaxed text-slate-700">
+                                {localizedReportSummary(report)}
+                              </p>
+                            </div>
+                          ) : null}
+                          {report.doctor_clinical_note ? (
+                            <p className="mt-2 text-xs text-slate-600">
+                              <span className="font-semibold">{t('Clinical Notes')}:</span>{' '}
+                              {report.doctor_clinical_note}
+                            </p>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <h4 className="text-sm font-bold uppercase tracking-wider text-[#0F766E]">
+                    {t('Prescription History')} ({directoryRecords.prescriptions.length})
+                  </h4>
+                  {directoryRecords.prescriptions.length === 0 ? (
+                    <p className="mt-3 rounded-xl border border-dashed border-slate-200 px-4 py-6 text-center text-sm text-slate-400">
+                      {t('No prescriptions found for this patient')}
+                    </p>
+                  ) : (
+                    <div className="mt-3 space-y-3">
+                      {directoryRecords.prescriptions.map((prescription) => (
+                        <div
+                          key={prescription.id}
+                          className="rounded-xl border border-slate-200 p-4"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <p className="text-sm font-bold text-[#142D4E]">
+                                {prescription.rx_code}
+                              </p>
+                              <p className="mt-0.5 text-xs text-slate-500">
+                                {formatDirectoryDate(prescription.issued_at)}
+                                {prescription.medical_system ? ` • ${prescription.medical_system}` : ''}
+                              </p>
+                            </div>
+                            <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700">
+                              {t('Verified')}
+                            </span>
+                          </div>
+                          {prescription.symptoms.length ? (
+                            <p className="mt-3 text-xs text-slate-600">
+                              <span className="font-semibold">{t('Symptoms')}:</span>{' '}
+                              {prescription.symptoms.join(', ')}
+                            </p>
+                          ) : null}
+                          {prescription.diagnosis_notes ? (
+                            <p className="mt-1.5 text-xs text-slate-600">
+                              <span className="font-semibold">{t('Clinical Notes')}:</span>{' '}
+                              {prescription.diagnosis_notes}
+                            </p>
+                          ) : null}
+                          {prescription.advised_tests.length ? (
+                            <p className="mt-1.5 text-xs text-slate-600">
+                              <span className="font-semibold">{t('Advised Tests')}:</span>{' '}
+                              {prescription.advised_tests.join(', ')}
+                            </p>
+                          ) : null}
+                          {prescription.medicines.length ? (
+                            <div className="mt-3 overflow-x-auto">
+                              <table className="w-full min-w-[420px] text-left text-xs">
+                                <thead>
+                                  <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-400">
+                                    <th className="pb-2 pr-3 font-semibold">{t('Medicine')}</th>
+                                    <th className="pb-2 pr-3 font-semibold">{t('Dosage')}</th>
+                                    <th className="pb-2 pr-3 font-semibold">{t('Duration')}</th>
+                                    <th className="pb-2 font-semibold">{t('Instructions')}</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {prescription.medicines.map((medicine, index) => (
+                                    <tr key={`${prescription.id}-${index}`} className="border-b border-slate-100 last:border-b-0">
+                                      <td className="py-2 pr-3 font-semibold text-[#142D4E]">
+                                        {medicine.medicine}
+                                        {medicine.generic_salt ? (
+                                          <span className="block text-[11px] font-normal text-slate-400">
+                                            {medicine.generic_salt}
+                                          </span>
+                                        ) : null}
+                                      </td>
+                                      <td className="py-2 pr-3 text-slate-600">
+                                        {[medicine.dosage, medicine.timing].filter(Boolean).join(' • ') || '—'}
+                                      </td>
+                                      <td className="py-2 pr-3 text-slate-600">{medicine.duration || '—'}</td>
+                                      <td className="py-2 text-slate-600">{medicine.instructions || '—'}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -3985,42 +4722,67 @@ const DoctorPortal = () => {
                               />
                               {(medicineSuggestions[line.id]?.length ?? 0) > 0 && (
                                 <div className="absolute z-30 mt-1 max-h-72 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl">
-                                  {medicineSuggestions[line.id].map((medicine) => (
-                                    <button
-                                      key={medicine.id}
-                                      type="button"
-                                      onMouseDown={(event) => event.preventDefault()}
-                                      onClick={() => selectCatalogMedicine(line.id, medicine)}
-                                      className="block w-full border-b border-slate-100 px-3 py-2 text-left last:border-b-0 hover:bg-[#16A6A1]/5"
-                                    >
-                                      <span className="flex flex-wrap items-center gap-2">
-                                        <span className="text-sm font-semibold text-[#142D4E]">
-                                          {formatCatalogMedicine(medicine)}
+                                  {medicineSuggestions[line.id].map((medicine) => {
+                                    const authority = (
+                                      medicine.regulatory_authority ||
+                                      (medicine.medical_system === 'ALLOPATHY'
+                                        ? 'CDSCO India'
+                                        : 'AYUSH Govt')
+                                    ).toLowerCase()
+                                    const registryBadge = authority.includes('fda') || authority.includes('rxnorm')
+                                      ? t('US FDA Registered')
+                                      : authority.includes('ayush')
+                                        ? t('AYUSH Registered')
+                                        : t('CDSCO Registered')
+                                    const strength = medicine.strength || medicine.default_strength
+                                    return (
+                                      <button
+                                        key={medicine.id}
+                                        type="button"
+                                        onMouseDown={(event) => event.preventDefault()}
+                                        onClick={() => selectCatalogMedicine(line.id, medicine)}
+                                        className="block w-full border-b border-slate-100 px-3 py-2 text-left last:border-b-0 hover:bg-[#16A6A1]/5"
+                                      >
+                                        <span className="flex flex-wrap items-center gap-2">
+                                          <span className="text-sm font-semibold text-[#142D4E]">
+                                            {formatCatalogMedicine(medicine)}
+                                          </span>
+                                          <span className="rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-700">
+                                            {registryBadge}
+                                          </span>
+                                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500">
+                                            {medicine.dosage_form_label}
+                                          </span>
+                                          {strength && (
+                                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                              {t('Strength:')} {strength}
+                                            </span>
+                                          )}
+                                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500">
+                                            {medicine.medical_system_label}
+                                          </span>
+                                          {medicine.is_schedule_x && (
+                                            <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">
+                                              {t('Schedule X')}
+                                            </span>
+                                          )}
+                                          {medicine.is_pediatric_friendly && (
+                                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                              {t('Pediatric')}
+                                            </span>
+                                          )}
                                         </span>
-                                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500">
-                                          {medicine.medical_system_label}
+                                        <span className="mt-0.5 block text-xs text-slate-500">
+                                          {t('Generic salt:')} {medicine.generic_salt}
                                         </span>
-                                        {medicine.is_schedule_x && (
-                                          <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">
-                                            {t('Schedule X')}
+                                        {medicine.warning && (
+                                          <span className="mt-0.5 block text-[11px] font-semibold text-red-600">
+                                            {medicine.warning}
                                           </span>
                                         )}
-                                        {medicine.is_pediatric_friendly && (
-                                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                                            {t('Pediatric')}
-                                          </span>
-                                        )}
-                                      </span>
-                                      <span className="mt-0.5 block text-xs text-slate-500">
-                                        {medicine.generic_salt} · {medicine.dosage_form_label}
-                                      </span>
-                                      {medicine.warning && (
-                                        <span className="mt-0.5 block text-[11px] font-semibold text-red-600">
-                                          {medicine.warning}
-                                        </span>
-                                      )}
-                                    </button>
-                                  ))}
+                                      </button>
+                                    )
+                                  })}
                                 </div>
                               )}
                             </div>
@@ -4457,11 +5219,239 @@ const DoctorPortal = () => {
         </div>
       )}
 
+      {workspaceTab === 'subscription' && (
+        <section className="space-y-6">
+          <div>
+            <h2 className="text-2xl font-bold text-[#142D4E]">
+              {t('Subscription & Plans')}
+            </h2>
+            <p className="text-sm text-slate-500">
+              {t('30-Day Free Trial included on every plan')}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-[#16A6A1]/40 bg-white p-6 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#142D4E]">
+                  {t('Subscription & 30-Day Free Trial')}
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  {subscription?.subscription_tier === 'TRIAL'
+                    ? t('Trial ends in {days} days', {
+                        days: subscription.trial_days_remaining,
+                      })
+                    : subscription?.subscription_expires_at
+                      ? t('Active until {date}', {
+                          date: formatSubscriptionDate(
+                            subscription.subscription_expires_at
+                          ),
+                        })
+                      : t('30-Day Free Trial included on every plan')}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {subscription &&
+                  subscription.subscription_tier !== 'TRIAL' && (
+                    <span className="rounded-full border border-[#0F766E]/30 bg-white px-3 py-1 text-[11px] font-bold text-[#0F766E]">
+                      {t('Current Plan')}:{' '}
+                      {t(
+                        SUBSCRIPTION_PLANS.find(
+                          (item) => item.tier === subscription.subscription_tier
+                        )?.name ?? 'Clinic Pro'
+                      )}
+                    </span>
+                  )}
+                <span className="rounded-full bg-[#0F766E] px-3 py-1 text-[10px] font-bold uppercase tracking-[0.12em] text-white">
+                  {t('30-Day Free Trial')}
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-5 grid gap-4 md:grid-cols-3">
+              {SUBSCRIPTION_PLANS.map((plan) => {
+                const active = subscription?.subscription_tier === plan.tier
+                const selectedCycle = subscriptionCardCycles[plan.tier]
+                const selectedOption = SUBSCRIPTION_CYCLES.find(
+                  (option) => option.key === selectedCycle
+                )
+                return (
+                  <article
+                    key={plan.tier}
+                    className={`flex flex-col rounded-xl border p-4 ${
+                      plan.popular
+                        ? 'border-[#0F766E] bg-[#0F766E]/5'
+                        : 'border-slate-200 bg-[#F8FAFC]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-sm font-bold text-[#142D4E]">{t(plan.name)}</p>
+                      <span className="rounded-full bg-[#0F766E]/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.08em] text-[#0F766E]">
+                        {t('30-Day Free Trial')}
+                      </span>
+                    </div>
+                    {plan.popular && (
+                      <span className="mt-2 inline-flex w-fit rounded-full bg-[#0F766E] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.08em] text-white">
+                        {t('Most Popular')}
+                      </span>
+                    )}
+                    {active && (
+                      <span className="mt-2 inline-flex w-fit rounded-full border border-[#0F766E]/30 bg-white px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.08em] text-[#0F766E]">
+                        {t('Current Plan')}
+                      </span>
+                    )}
+                    <div
+                      className="mt-4 grid gap-2"
+                      role="radiogroup"
+                      aria-label={t('Billing cycle')}
+                    >
+                      {SUBSCRIPTION_CYCLES.map((option) => {
+                        const selected = selectedCycle === option.key
+                        return (
+                          <button
+                            key={option.key}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            onClick={() =>
+                              selectSubscriptionCardCycle(plan.tier, option.key)
+                            }
+                            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                              selected
+                                ? 'border-teal-600 bg-teal-50/60 shadow-sm'
+                                : 'border-slate-200 bg-white hover:border-teal-600/50'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2">
+                              <span
+                                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                                  selected
+                                    ? 'border-teal-600 bg-teal-600'
+                                    : 'border-slate-300 bg-white'
+                                }`}
+                              >
+                                {selected && (
+                                  <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                                )}
+                              </span>
+                              <span
+                                className={`text-[11px] font-bold uppercase tracking-[0.08em] ${
+                                  selected ? 'text-teal-700' : 'text-slate-500'
+                                }`}
+                              >
+                                {t(option.label)}
+                              </span>
+                            </span>
+                            <span className="flex items-center gap-1.5">
+                              {selected && (
+                                <span className="rounded-full bg-teal-600 px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.1em] text-white">
+                                  {t('Selected')}
+                                </span>
+                              )}
+                              <span className="whitespace-nowrap text-sm font-bold text-[#142D4E]">
+                                ₹{plan.prices[option.key]}
+                                {t(option.suffix)}
+                              </span>
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                    <p className="mt-3 text-xs leading-5 text-slate-500">
+                      {t(plan.description)}
+                    </p>
+                    <ul className="mt-3 flex-1 space-y-1.5 text-xs text-slate-600">
+                      {plan.features.map((feature) => (
+                        <li key={feature}>- {t(feature)}</li>
+                      ))}
+                    </ul>
+                    <div className="mt-4 space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => openSubscriptionModal(plan.tier, selectedCycle)}
+                        className={`inline-flex min-h-[42px] w-full items-center justify-center rounded-xl px-4 text-xs font-bold transition-colors ${
+                          plan.popular
+                            ? 'bg-[#0F766E] text-white hover:bg-[#115E59]'
+                            : 'border border-[#0F172A] bg-white text-[#0F172A] hover:bg-[#0F172A] hover:text-white'
+                        }`}
+                      >
+                        {t('Subscribe — ₹{price} ({duration})', {
+                          price: plan.prices[selectedCycle],
+                          duration: t(selectedOption?.label ?? 'Monthly'),
+                        })}
+                      </button>
+                      <Link
+                        to={`/doctor-signup?trial=1&plan=${plan.tier}`}
+                        className="inline-flex min-h-[38px] w-full items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-[#0F172A] transition-colors hover:border-[#0F172A] hover:bg-slate-50"
+                      >
+                        {t('Start 30-Day Free Trial')}
+                      </Link>
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+            <p className="mt-4 text-center text-xs text-slate-500">
+              {t('No hidden fees. Cancel anytime.')}
+            </p>
+          </div>
+        </section>
+      )}
+
       {workspaceTab === 'accounts' && (
         <section className="space-y-6">
           <div>
             <h2 className="text-2xl font-bold text-[#142D4E]">{t('Accounts & Vault')}</h2>
             <p className="text-sm text-slate-500">{t('Direct clinic UPI and cash payments for today.')}</p>
+          </div>
+          <div className="rounded-2xl border border-[#16A6A1]/40 bg-white p-6 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#142D4E]">
+                  {t('Direct Clinic UPI QR (0% Commission)')}
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  {t('Patients pay directly to your clinic UPI QR. GRAVIX charges 0% commission on clinic UPI payments.')}
+                </p>
+              </div>
+              <span className="rounded-full bg-[#16A6A1]/10 px-3 py-1 text-xs font-bold text-[#16A6A1]">
+                0% {t('commission')}
+              </span>
+            </div>
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <label className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                {t('Clinic UPI ID')}
+                <input
+                  value={workspaceDraft?.clinic_upi_id || ''}
+                  onChange={(event) =>
+                    updateWorkspaceDraft({ clinic_upi_id: event.target.value })
+                  }
+                  placeholder="clinic@okicici"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-sm font-normal normal-case tracking-normal text-[#142D4E] outline-none focus:border-[#16A6A1]"
+                />
+              </label>
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  onClick={() => void saveClinicWorkspace()}
+                  disabled={workspaceSaving || !workspaceDraft}
+                  className="min-h-[40px] w-full rounded-xl bg-[#16A6A1] px-4 text-xs font-bold text-white transition-colors hover:bg-[#128A86] disabled:cursor-not-allowed disabled:bg-slate-300"
+                >
+                  {workspaceSaving ? t('Saving...') : t('Save UPI QR Settings')}
+                </button>
+              </div>
+            </div>
+            {workspaceNotice && (
+              <p
+                role={workspaceNotice.error ? 'alert' : 'status'}
+                className={
+                  workspaceNotice.error
+                    ? 'mt-3 rounded-xl border border-red-200 bg-red-50 p-2.5 text-xs font-semibold text-red-700'
+                    : 'mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-xs font-semibold text-emerald-700'
+                }
+              >
+                {workspaceNotice.text}
+              </p>
+            )}
           </div>
           {dailyLedger && (
             <div className="rounded-2xl border border-[#16A6A1]/40 bg-white p-6 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
@@ -4606,7 +5596,7 @@ const DoctorPortal = () => {
         </section>
       )}
 
-      {workspaceTab === 'accounts' && (
+      {workspaceTab === 'clinic' && (
         <section className="space-y-6">
           <div>
             <h2 className="text-2xl font-bold text-[#142D4E]">{t("Consultation Plans")}</h2>
@@ -4700,7 +5690,7 @@ const DoctorPortal = () => {
         </section>
       )}
 
-      {workspaceTab === 'accounts' && (
+      {workspaceTab === 'clinic' && (
         <section className="space-y-6">
           <div>
             <h2 className="text-2xl font-bold text-[#142D4E]">{t("Audit Logs")}</h2>
@@ -4755,7 +5745,7 @@ const DoctorPortal = () => {
         </section>
       )}
 
-      {workspaceTab === 'accounts' && (
+      {workspaceTab === 'clinic' && (
         <section className="space-y-6">
           <div>
             <h2 className="text-2xl font-bold text-[#142D4E]">{t("Report Patient Issue")}</h2>
@@ -4995,6 +5985,123 @@ const DoctorPortal = () => {
               
               {t("Locked prescriptions cannot be edited — corrections create a new linked record.")}
             </p>
+          </div>
+        </div>
+      )}
+      {subscriptionModal && (
+        <div className="fixed inset-0 z-[55] flex items-center justify-center bg-[#0F172A]/60 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('Upgrade / Activate Plan')}
+            className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-[#142D4E]">
+                  {t('Upgrade / Activate Plan')}
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  {t('30-Day Free Trial included on every plan')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !subscriptionBusy && setSubscriptionModal(null)}
+                className="rounded-lg border border-slate-200 px-2.5 py-1 text-sm font-semibold text-slate-500 hover:bg-slate-50"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="mt-5 rounded-xl border border-slate-200 bg-[#F8FAFC] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                <span className="font-semibold text-[#142D4E]">
+                  {t(
+                    SUBSCRIPTION_PLANS.find(
+                      (plan) => plan.tier === subscriptionModal.tier
+                    )?.name ?? 'Clinic Pro'
+                  )}
+                </span>
+                <span className="rounded-full bg-[#0F766E]/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.08em] text-[#0F766E]">
+                  {t(
+                    SUBSCRIPTION_CYCLES.find(
+                      (option) => option.key === subscriptionModal.cycle
+                    )?.label ?? 'Monthly'
+                  )}
+                </span>
+              </div>
+              <div className="mt-3 flex items-baseline justify-between gap-3">
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  {t('Amount due')}
+                </span>
+                <span className="text-2xl font-bold tracking-[-0.04em] text-[#142D4E]">
+                  ₹
+                  {
+                    SUBSCRIPTION_PLANS.find(
+                      (plan) => plan.tier === subscriptionModal.tier
+                    )?.prices[subscriptionModal.cycle] ?? 299
+                  }
+                  {t(
+                    SUBSCRIPTION_CYCLES.find(
+                      (option) => option.key === subscriptionModal.cycle
+                    )?.suffix ?? '/mo'
+                  )}
+                </span>
+              </div>
+              {razorpayOrder && (
+                <p className="mt-2 font-mono text-[11px] text-slate-500">
+                  {razorpayOrder.order_id}
+                </p>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={subscriptionBusy}
+              onClick={() => void createRazorpayCheckout()}
+              className="mt-5 inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#0F766E] px-5 text-sm font-bold text-white transition-colors hover:bg-[#115E59] disabled:opacity-60"
+            >
+              {subscriptionBusy && !razorpayOrder
+                ? t('Creating order...')
+                : t('Pay with Razorpay / UPI')}
+            </button>
+
+            <div className="my-5 border-t border-slate-200" />
+
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+              {t('Activate with UPI Reference')}
+            </label>
+            <input
+              type="text"
+              value={paymentRefDraft}
+              onChange={(event) => setPaymentRefDraft(event.target.value)}
+              placeholder={t('Enter Razorpay / UPI payment reference')}
+              className="mt-2 min-h-[44px] w-full rounded-xl border border-slate-200 px-3 text-sm text-[#142D4E] outline-none focus:border-[#0F766E]"
+            />
+            <button
+              type="button"
+              disabled={subscriptionBusy}
+              onClick={() => void activateSubscription()}
+              className="mt-3 inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-[#0F172A] bg-white px-5 text-sm font-bold text-[#0F172A] transition-colors hover:bg-[#0F172A] hover:text-white disabled:opacity-60"
+            >
+              {subscriptionBusy
+                ? t('Activating...')
+                : t('Activate with UPI Reference')}
+            </button>
+
+            {subscriptionNotice && (
+              <p
+                role={subscriptionNotice.error ? 'alert' : 'status'}
+                className={`mt-3 rounded-xl border p-2.5 text-xs font-semibold ${
+                  subscriptionNotice.error
+                    ? 'border-red-200 bg-red-50 text-red-700'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                }`}
+              >
+                {subscriptionNotice.text}
+              </p>
+            )}
           </div>
         </div>
       )}

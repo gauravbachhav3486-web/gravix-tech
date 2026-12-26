@@ -55,6 +55,7 @@ from .services import (
     generate_rx_pdf_bytes,
     issue_prescription,
     mark_prescription_voided,
+    search_international_medicines,
     search_medicines,
     unlock_emergency_profile,
     verify_rx_integrity,
@@ -844,19 +845,31 @@ class MedicineSearchView(APIView):
         except (TypeError, ValueError):
             limit = 12
         limit = max(1, min(limit, 20))
+        query = request.query_params.get('q', '')
         medicines = search_medicines(
             doctor=doctor,
-            query=request.query_params.get('q', ''),
+            query=query,
             mode=mode,
             limit=limit,
         )
-        return Response(
+        payload = list(
             MedicineSearchResultSerializer(
                 medicines,
                 many=True,
                 context={'mode': mode},
             ).data
         )
+        include_international = str(
+            request.query_params.get('international') or ''
+        ).strip().lower() in {'1', 'true', 'yes'}
+        if include_international:
+            seen = {str(item.get('brand_name', '')).lower() for item in payload}
+            for item in search_international_medicines(query, limit=limit):
+                key = str(item.get('brand_name', '')).lower()
+                if key not in seen:
+                    payload.append(item)
+                    seen.add(key)
+        return Response(payload[:limit])
 
 
 class FavoriteMedicineView(APIView):
@@ -867,6 +880,7 @@ class FavoriteMedicineView(APIView):
         favorites = DoctorFavoriteMedicine.objects.filter(
             doctor=doctor,
             medicine__is_active=True,
+            medicine__is_registered=True,
         ).select_related('medicine')
         return Response(
             DoctorFavoriteMedicineSerializer(favorites, many=True).data

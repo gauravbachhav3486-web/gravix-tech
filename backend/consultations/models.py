@@ -226,9 +226,12 @@ class MedicineCatalog(models.Model):
     class DosageForm(models.TextChoices):
         TABLET = 'TABLET', 'Tablet'
         SYRUP = 'SYRUP', 'Syrup'
+        SUSPENSION = 'SUSPENSION', 'Suspension'
         DROPS = 'DROPS', 'Drops'
         CAPSULE = 'CAPSULE', 'Capsule'
         INJECTION = 'INJECTION', 'Injection'
+        OINTMENT = 'OINTMENT', 'Ointment'
+        INHALER = 'INHALER', 'Inhaler'
 
     class MedicalSystem(models.TextChoices):
         ALLOPATHY = 'ALLOPATHY', 'Allopathy'
@@ -241,15 +244,33 @@ class MedicineCatalog(models.Model):
     generic_salt = models.CharField(max_length=200)
     dosage_form = models.CharField(max_length=20, choices=DosageForm.choices)
     default_strength = models.CharField(max_length=80, blank=True, default='')
+    default_dosage = models.CharField(max_length=120, blank=True, default='')
+    default_duration = models.CharField(max_length=60, blank=True, default='')
+    default_instructions = models.CharField(max_length=200, blank=True, default='')
     medical_system = models.CharField(
         max_length=20,
         choices=MedicalSystem.choices,
         db_index=True,
     )
+    regulatory_authority = models.CharField(
+        max_length=80,
+        default='CDSCO India',
+        db_index=True,
+    )
+    registration_code = models.CharField(max_length=100, blank=True, default='')
+    is_registered = models.BooleanField(default=True, db_index=True)
     is_schedule_x = models.BooleanField(default=False)
     is_pediatric_friendly = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def strength(self):
+        return self.default_strength
+
+    @property
+    def system(self):
+        return self.medical_system
 
     class Meta:
         db_table = 'consultations_medicine_catalog'
@@ -263,6 +284,7 @@ class MedicineCatalog(models.Model):
         indexes = [
             models.Index(fields=['medical_system', 'brand_name']),
             models.Index(fields=['medical_system', 'generic_salt']),
+            models.Index(fields=['medical_system', 'is_registered', 'is_active']),
         ]
 
     def __str__(self):

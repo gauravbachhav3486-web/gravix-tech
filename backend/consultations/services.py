@@ -7,6 +7,7 @@ import hmac
 import json
 from datetime import timedelta
 from io import BytesIO
+from urllib import error, parse, request
 
 from django.conf import settings
 from django.db import transaction
@@ -104,13 +105,137 @@ def search_medicines(
     queryset = MedicineCatalog.objects.filter(
         medical_system=system,
         is_active=True,
+        is_registered=True,
     )
     queryset = queryset.filter(
         Q(brand_name__icontains=term)
         | Q(generic_salt__icontains=term)
         | Q(default_strength__icontains=term)
+        | Q(registration_code__icontains=term)
     )
     return queryset.order_by('brand_name', 'default_strength')[:limit]
+
+
+def _international_catalog_item(
+    *,
+    name: str,
+    salt: str,
+    dosage_form: str,
+    strength: str,
+    code: str,
+    source: str,
+):
+    form_map = {
+        'TABLET': 'TABLET',
+        'TABLETS': 'TABLET',
+        'SYRUP': 'SYRUP',
+        'SUSPENSION': 'SUSPENSION',
+        'ORAL SUSPENSION': 'SUSPENSION',
+        'DROPS': 'DROPS',
+        'CAPSULE': 'CAPSULE',
+        'CAPSULES': 'CAPSULE',
+        'INJECTION': 'INJECTION',
+        'INJECTABLE': 'INJECTION',
+        'OINTMENT': 'OINTMENT',
+        'TOPICAL': 'OINTMENT',
+        'INHALER': 'INHALER',
+    }
+    form = form_map.get((dosage_form or '').strip().upper(), 'TABLET')
+    return {
+        'id': f'{source}:{code or hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]}',
+        'brand_name': name,
+        'generic_salt': salt or name,
+        'dosage_form': form,
+        'dosage_form_label': MedicineCatalog.DosageForm(form).label,
+        'default_strength': strength or '',
+        'strength': strength or '',
+        'default_dosage': '',
+        'default_duration': '',
+        'default_instructions': '',
+        'medical_system': 'ALLOPATHY',
+        'system': 'ALLOPATHY',
+        'medical_system_label': 'Allopathy',
+        'regulatory_authority': 'US FDA / RxNorm',
+        'registration_code': code or '',
+        'is_registered': True,
+        'is_schedule_x': False,
+        'is_pediatric_friendly': False,
+        'online_blocked': False,
+        'warning': '',
+    }
+
+
+def fetch_rxnorm_medicines(query: str, limit: int = 6):
+    term = (query or '').strip()
+    if not term:
+        return []
+    url = 'https://rxnav.nlm.nih.gov/REST/approximateTerm.json?' + parse.urlencode(
+        {'term': term, 'maxEntries': max(1, min(limit, 20))}
+    )
+    try:
+        with request.urlopen(url, timeout=4) as response:
+            payload = json.loads(response.read().decode('utf-8'))
+    except (error.URLError, error.HTTPError, TimeoutError, ValueError):
+        return []
+    group = payload.get('approximateGroup') or {}
+    candidates = group.get('candidate') or []
+    if isinstance(candidates, dict):
+        candidates = [candidates]
+    items = []
+    for candidate in candidates:
+        name = str(candidate.get('name') or '').strip()
+        if not name:
+            continue
+        rxcui = str(candidate.get('rxcui') or '').strip()
+        items.append(
+            _international_catalog_item(
+                name=name,
+                salt=name,
+                dosage_form='TABLET',
+                strength='',
+                code=f'RxNorm:{rxcui}' if rxcui else '',
+                source='rxnorm',
+            )
+        )
+    return items
+
+
+def fetch_openfda_medicines(query: str, limit: int = 6):
+    term = (query or '').strip().replace('"', '')
+    if not term:
+        return []
+    url = 'https://api.fda.gov/drug/ndc.json?' + parse.urlencode(
+        {'search': f'brand_name:"{term}"', 'limit': max(1, min(limit, 20))}
+    )
+    try:
+        with request.urlopen(url, timeout=4) as response:
+            payload = json.loads(response.read().decode('utf-8'))
+    except (error.URLError, error.HTTPError, TimeoutError, ValueError):
+        return []
+    items = []
+    for record in payload.get('results') or []:
+        name = str(record.get('brand_name') or '').strip()
+        if not name:
+            continue
+        ndc = str(record.get('product_ndc') or '').strip()
+        items.append(
+            _international_catalog_item(
+                name=name,
+                salt=str(record.get('generic_name') or '').strip() or name,
+                dosage_form=str(record.get('dosage_form') or ''),
+                strength=str(record.get('strength') or '').strip(),
+                code=f'NDC:{ndc}' if ndc else '',
+                source='ndc',
+            )
+        )
+    return items
+
+
+def search_international_medicines(query: str, limit: int = 6):
+    items = fetch_rxnorm_medicines(query, limit=limit)
+    if not items:
+        items = fetch_openfda_medicines(query, limit=limit)
+    return [item for item in items if item['is_registered']][:limit]
 
 
 def _pdf_escape(value: str) -> str:

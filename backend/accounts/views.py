@@ -16,9 +16,11 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from GravixHealth.auth import _canonical_demo_email
+from GravixHealth.auth import _canonical_demo_email, get_actor_context
 from GravixHealth.jwt_utils import generate_jwt_token
 from accounts.models import PlatformUser
+from accounts.notifications import notification_queryset_for_actor
+from accounts.serializers import NotificationSerializer
 from accounts.services import ensure_patient_for_mobile, normalize_indian_mobile
 from doctors.models import (
     COUNCIL_REG_DUPLICATE_MESSAGE,
@@ -519,4 +521,41 @@ class OTPVerifyView(APIView):
         )
         _set_jwt_cookie(response, token)
         return response
+
+
+class NotificationListView(APIView):
+    """Return strictly role-scoped structured notifications for the active actor."""
+
+    def get(self, request):
+        actor = get_actor_context(request)
+        queryset = notification_queryset_for_actor(actor, request).order_by('-created_at')[:50]
+        payload = NotificationSerializer(queryset, many=True).data
+        return Response(
+            {
+                'success': True,
+                'role': actor.get('role'),
+                'notifications': payload,
+                'unread_count': sum(1 for item in payload if not item['is_read']),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class NotificationReadAllView(APIView):
+    """Mark only the active actor's scoped notifications as read."""
+
+    def post(self, request):
+        actor = get_actor_context(request)
+        notification_queryset_for_actor(actor, request).update(is_read=True)
+        queryset = notification_queryset_for_actor(actor, request).order_by('-created_at')[:50]
+        payload = NotificationSerializer(queryset, many=True).data
+        return Response(
+            {
+                'success': True,
+                'role': actor.get('role'),
+                'notifications': payload,
+                'unread_count': 0,
+            },
+            status=status.HTTP_200_OK,
+        )
 

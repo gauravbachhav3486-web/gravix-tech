@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import struct
+import uuid
 import zlib
 from datetime import timedelta
 
@@ -31,7 +32,13 @@ from doctors.models import (
 )
 from patients.models import PatientProfile
 from patients.services import grant_doctor_consent, revoke_doctor_consent
-from accounts.models import PlatformUser
+from accounts.models import Notification, PlatformUser
+from accounts.notifications import (
+    EVENT_TARGET_TABS,
+    ROLE_EVENT_TYPES,
+    canonical_recipient_email,
+    sanitize_notification_params,
+)
 from reports_ai.ai_engine import DISCLAIMER
 from reports_ai.models import AdvisedLabTest, MedicalReport
 from super_admin.models import AuditLog, GrievanceTicket
@@ -803,6 +810,202 @@ def _ensure_slot(patient, doctor, booking_mode, defaults, hospital=None):
     )
 
 
+def _seed_role_notifications(patient, doctor):
+    notifications = [
+        {
+            'role': 'PATIENT',
+            'event_type': 'APPOINTMENT_BOOKED',
+            'recipient_email': patient.email,
+            'recipient_profile_id': patient.id,
+            'params': {
+                'doctor_name': 'Dr. R. Patil',
+                'patient_name': patient.full_name,
+                'clinic_name': 'Patil Orthopedic Clinic',
+            },
+        },
+        {
+            'role': 'PATIENT',
+            'event_type': 'TOKEN_ISSUED',
+            'recipient_email': patient.email,
+            'recipient_profile_id': patient.id,
+            'params': {
+                'doctor_name': 'Dr. R. Patil',
+                'patient_name': patient.full_name,
+                'clinic_name': 'Patil Orthopedic Clinic',
+                'token': 'OPD-14',
+            },
+        },
+        {
+            'role': 'PATIENT',
+            'event_type': 'RX_ISSUED',
+            'recipient_email': patient.email,
+            'recipient_profile_id': patient.id,
+            'params': {
+                'doctor_name': 'Dr. R. Patil',
+                'patient_name': patient.full_name,
+                'case_id': 'GRX-RX-2026-AARAV-01',
+            },
+        },
+        {
+            'role': 'PATIENT',
+            'event_type': 'REFUND_UPDATED',
+            'recipient_email': patient.email,
+            'recipient_profile_id': patient.id,
+            'params': {
+                'amount': '₹500',
+                'reason': '48-hour refund completed',
+                'case_id': 'GRX-REF-2026-01',
+            },
+        },
+        {
+            'role': 'PATIENT',
+            'event_type': 'EMERGENCY_QR_ACCESSED',
+            'recipient_email': patient.email,
+            'recipient_profile_id': patient.id,
+            'params': {
+                'reason': 'Emergency QR scanned at front desk',
+                'clinic_name': 'Patil Orthopedic Clinic',
+            },
+        },
+        {
+            'role': 'DOCTOR',
+            'event_type': 'APPOINTMENT_BOOKED',
+            'recipient_email': doctor.email,
+            'recipient_profile_id': doctor.id,
+            'params': {
+                'patient_name': patient.full_name,
+                'clinic_name': 'Patil Orthopedic Clinic',
+                'case_id': 'APT-2026-01',
+            },
+        },
+        {
+            'role': 'DOCTOR',
+            'event_type': 'REPORT_UPLOADED',
+            'recipient_email': doctor.email,
+            'recipient_profile_id': doctor.id,
+            'params': {
+                'patient_name': patient.full_name,
+                'reason': 'CBC Lab Report',
+                'case_id': 'RPT-2026-01',
+            },
+        },
+        {
+            'role': 'DOCTOR',
+            'event_type': 'DOCTOR_VERIFIED',
+            'recipient_email': doctor.email,
+            'recipient_profile_id': doctor.id,
+            'params': {
+                'reason': 'Council shield verified',
+                'clinic_name': 'Patil Orthopedic Clinic',
+            },
+        },
+        {
+            'role': 'DOCTOR',
+            'event_type': 'TRIAL_REMINDER',
+            'recipient_email': doctor.email,
+            'recipient_profile_id': doctor.id,
+            'params': {
+                'reason': 'Clinic Pro trial ends in 3 days',
+                'amount': '₹299/mo',
+            },
+        },
+        {
+            'role': 'DOCTOR',
+            'event_type': 'UPI_PAYMENT_RECEIVED',
+            'recipient_email': doctor.email,
+            'recipient_profile_id': doctor.id,
+            'params': {
+                'amount': '₹500',
+                'patient_name': patient.full_name,
+                'clinic_name': 'Patil Orthopedic Clinic',
+            },
+        },
+        {
+            'role': 'RECEPTIONIST',
+            'event_type': 'TOKEN_ISSUED',
+            'recipient_email': 'reception.patil@gravixhealth.demo',
+            'clinic_slug': 'patil-orthopedic-clinic',
+            'params': {
+                'patient_name': patient.full_name,
+                'clinic_name': 'Patil Orthopedic Clinic',
+                'token': 'OPD-14',
+            },
+        },
+        {
+            'role': 'RECEPTIONIST',
+            'event_type': 'UPI_PAYMENT_RECEIVED',
+            'recipient_email': 'reception.patil@gravixhealth.demo',
+            'clinic_slug': 'patil-orthopedic-clinic',
+            'params': {
+                'amount': '₹500',
+                'patient_name': patient.full_name,
+                'clinic_name': 'Patil Orthopedic Clinic',
+            },
+        },
+        {
+            'role': 'RECEPTIONIST',
+            'event_type': 'APPOINTMENT_BOOKED',
+            'recipient_email': 'reception.patil@gravixhealth.demo',
+            'clinic_slug': 'patil-orthopedic-clinic',
+            'params': {
+                'patient_name': patient.full_name,
+                'clinic_name': 'Patil Orthopedic Clinic',
+                'reason': 'In-Clinic schedule updated',
+            },
+        },
+        {
+            'role': 'SUPER_ADMIN',
+            'event_type': 'CERT_PENDING_REVIEW',
+            'recipient_email': 'admin@gravixhealth.demo',
+            'params': {
+                'doctor_name': 'Dr. S. Kulkarni',
+                'reason': 'Council registration pending review',
+                'case_id': 'CERT-2026-02',
+            },
+        },
+        {
+            'role': 'SUPER_ADMIN',
+            'event_type': 'REFUND_UPDATED',
+            'recipient_email': 'admin@gravixhealth.demo',
+            'params': {
+                'amount': '₹500',
+                'reason': '48-hour refund SLA escalation',
+                'case_id': 'GRX-REF-2026-02',
+            },
+        },
+        {
+            'role': 'SUPER_ADMIN',
+            'event_type': 'GRIEVANCE_UPDATED',
+            'recipient_email': 'admin@gravixhealth.demo',
+            'params': {
+                'reason': 'Grievance ticket opened',
+                'case_id': 'GRV-2026-01',
+            },
+        },
+    ]
+    for index, spec in enumerate(notifications):
+        notification_id = uuid.uuid5(
+            uuid.NAMESPACE_DNS,
+            f'gravix.notification.{spec["role"]}.{spec["event_type"]}.{index}',
+        )
+        role = spec['role']
+        event_type = spec['event_type']
+        if event_type not in ROLE_EVENT_TYPES[role]:
+            raise ValueError(f'Event {event_type} is not allowed for role {role}')
+        Notification.objects.get_or_create(
+            id=notification_id,
+            defaults={
+                'role': role,
+                'event_type': event_type,
+                'recipient_email': canonical_recipient_email(spec.get('recipient_email', '')),
+                'recipient_profile_id': spec.get('recipient_profile_id'),
+                'clinic_slug': spec.get('clinic_slug', ''),
+                'params': sanitize_notification_params(spec.get('params', {})),
+                'target_tab': EVENT_TARGET_TABS[role][event_type],
+            },
+        )
+
+
 class Command(BaseCommand):
     help = 'Seed synthetic doctors, patients, consent, grievances, and audit logs.'
 
@@ -984,13 +1187,30 @@ class Command(BaseCommand):
                 defaults={
                     'generic_salt': generic_salt,
                     'dosage_form': dosage_form,
+                    'default_dosage': '1-0-1',
+                    'default_duration': '5',
+                    'default_instructions': 'After Food',
+                    'regulatory_authority': (
+                        'AYUSH Govt' if medical_system != 'ALLOPATHY' else 'CDSCO India'
+                    ),
+                    'is_registered': True,
                     'is_schedule_x': is_schedule_x,
                     'is_pediatric_friendly': is_pediatric_friendly,
                     'is_active': True,
                 },
             )
             medicine_catalog[brand_name] = medicine
-        self.stdout.write(f'Medicine catalog seeded ({len(medicine_catalog)} items)')
+        from consultations.registered_medicines_seed import seed_registered_medicines
+
+        seeded_count, _ = seed_registered_medicines()
+        medicine_catalog = {
+            medicine.brand_name: medicine
+            for medicine in MedicineCatalog.objects.filter(is_registered=True)
+        }
+        self.stdout.write(
+            f'Medicine catalog seeded ({seeded_count} registered items, '
+            f'{len(medicine_catalog)} active in database)'
+        )
 
         favorite_defaults = [
             ('Dolo 650', '1-0-1', 'After Food', '5'),
@@ -1681,5 +1901,8 @@ class Command(BaseCommand):
                 },
             )
             self.stdout.write('Initial metadata-only audit logs created')
+
+        _seed_role_notifications(aarav, patil)
+        self.stdout.write('Role-scoped structured notifications ready')
 
         self.stdout.write(self.style.SUCCESS('Synthetic demo data is ready.'))

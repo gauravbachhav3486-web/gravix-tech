@@ -139,20 +139,68 @@ const PORTALS: PortalPreview[] = [
   },
 ]
 
-const PILOT_FEATURES: TranslationKey[] = [
-  'Branded /c/:slug clinic page',
-  '10-Second Smart Rx Pad',
-  'Digital signature and round stamp',
-  'Direct Clinic UPI (0% Commission)',
-  'Offline PWA',
+type BillingCycleKey = 'MONTHLY' | 'HALF_YEARLY' | 'ANNUAL'
+
+type SubscriptionTierKey = 'STARTER' | 'PRO' | 'HOSPITAL'
+
+const BILLING_CYCLES: {
+  cycle: BillingCycleKey
+  label: TranslationKey
+  suffix: TranslationKey
+}[] = [
+  { cycle: 'MONTHLY', label: 'Monthly', suffix: '/mo' },
+  { cycle: 'HALF_YEARLY', label: '6 Months', suffix: '/ 6 mo' },
+  { cycle: 'ANNUAL', label: '1 Year', suffix: '/ yr' },
 ]
 
-const HOSPITAL_FEATURES: TranslationKey[] = [
-  'Everything in Pilot',
-  'Dedicated RECEPTIONIST desk accounts',
-  'Multi-doctor OPD queue',
-  'Priority support and custom domain setup',
-  'Hospital-grade role and privacy controls',
+const LAUNCH_TIERS: {
+  tier: SubscriptionTierKey
+  name: TranslationKey
+  description: TranslationKey
+  features: TranslationKey[]
+  prices: Record<BillingCycleKey, number>
+  popular?: boolean
+}[] = [
+  {
+    tier: 'STARTER',
+    name: 'Clinic Starter',
+    description: 'Clinic Starter for independent doctors',
+    features: [
+      'Branded /c/:slug clinic page',
+      '10-Second Smart Rx Pad',
+      'Digital signature and round stamp',
+      'Direct Clinic UPI (0% Commission)',
+      'Offline PWA',
+    ],
+    prices: { MONTHLY: 199, HALF_YEARLY: 499, ANNUAL: 799 },
+  },
+  {
+    tier: 'PRO',
+    name: 'Clinic Pro',
+    description: 'Clinic Pro for growing practices',
+    features: [
+      'Everything in Clinic Starter',
+      'Priority support and custom domain setup',
+      'Privacy-safe audit logs and DPDP controls',
+      'Refund escalation and grievance resolution',
+      'Hospital-grade role and privacy controls',
+    ],
+    prices: { MONTHLY: 299, HALF_YEARLY: 699, ANNUAL: 999 },
+    popular: true,
+  },
+  {
+    tier: 'HOSPITAL',
+    name: 'Hospital Hub',
+    description: 'Hospital Hub for multi-doctor hospitals',
+    features: [
+      'Everything in Clinic Pro',
+      'Dedicated RECEPTIONIST desk accounts',
+      'Multi-doctor OPD queue',
+      'Priority support and custom domain setup',
+      'Hospital-grade role and privacy controls',
+    ],
+    prices: { MONTHLY: 499, HALF_YEARLY: 799, ANNUAL: 999 },
+  },
 ]
 
 const BrandMark = ({ className = 'h-10 w-10' }: { className?: string }) => (
@@ -238,6 +286,31 @@ const LandingPage = () => {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [activePortalId, setActivePortalId] = useState<PortalId>('doctor')
   const [resetNotice, setResetNotice] = useState(false)
+  const [selectedCycles, setSelectedCycles] = useState<
+    Record<SubscriptionTierKey, BillingCycleKey>
+  >({
+    STARTER: 'ANNUAL',
+    PRO: 'ANNUAL',
+    HOSPITAL: 'ANNUAL',
+  })
+
+  const selectPlanCycle = (tier: SubscriptionTierKey, cycle: BillingCycleKey) => {
+    setSelectedCycles((current) => ({ ...current, [tier]: cycle }))
+  }
+
+  const rememberPlanCheckout = (
+    tier: SubscriptionTierKey,
+    cycle: BillingCycleKey
+  ) => {
+    try {
+      sessionStorage.setItem(
+        'gravix_pending_plan',
+        JSON.stringify({ tier, cycle })
+      )
+    } catch {
+      return
+    }
+  }
 
   const activePortal = PORTALS.find((portal) => portal.id === activePortalId) ?? PORTALS[0]
   const ActivePortalIcon = activePortal.icon
@@ -930,87 +1003,141 @@ const LandingPage = () => {
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
             <div className="mx-auto max-w-3xl text-center">
               <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#0F766E]">
-                {t('Clinic Pilot Pricing')}
+                {t('Launch Pricing')}
               </p>
               <h2 className="mt-3 text-3xl font-semibold leading-tight tracking-[-0.035em] text-[#0F172A] sm:text-4xl lg:text-[2.75rem]">
                 {t('Transparent pricing. No commission on care.')}
               </h2>
               <p className="mt-4 text-base leading-7 text-slate-600">
-                {t(
-                  'Start with the pilot. Upgrade only when the clinic is ready for a multi-doctor operation.'
-                )}
+                {t('30-Day Free Trial included on every plan')}
               </p>
             </div>
 
-            <div className="mx-auto mt-12 grid max-w-5xl gap-6 lg:grid-cols-2">
-              <article className="flex h-full flex-col rounded-[2rem] border-2 border-[#0F766E] bg-white p-6 shadow-[0_24px_70px_-38px_rgba(15,118,110,0.55)] sm:p-8">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-sm font-semibold text-[#0F766E]">
-                    {t('Clinic Pilot Plan')}
-                  </p>
-                  <span className="rounded-full bg-[#0F766E] px-3 py-1 text-[10px] font-bold uppercase tracking-[0.12em] text-white">
-                    {t('Early Partner Offer')}
-                  </span>
-                </div>
-                <div className="mt-5 flex items-end gap-1.5">
-                  <span className="text-5xl font-semibold tracking-[-0.05em] text-[#0F172A] sm:text-6xl">
-                    ₹0
-                  </span>
-                  <span className="pb-1.5 text-sm font-medium text-slate-500">
-                    / {t('Month')}
-                  </span>
-                </div>
-                <p className="mt-3 text-sm leading-6 text-slate-600">
-                  {t('A complete white-label clinic for a solo doctor.')}
-                </p>
-                <ul className="mt-7 flex-1 space-y-3">
-                  {PILOT_FEATURES.map((feature) => (
-                    <CheckLine key={feature} label={feature} />
-                  ))}
-                </ul>
-                <Link
-                  to="/doctor"
-                  className="mt-8 inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F766E] px-5 text-sm font-semibold text-white shadow-sm shadow-[#0F766E]/20 transition-colors hover:bg-[#115E59]"
+            <div className="mx-auto mt-12 grid max-w-7xl gap-6 lg:grid-cols-3">
+              {LAUNCH_TIERS.map((plan) => {
+                const selectedCycle = selectedCycles[plan.tier]
+                const selectedOption = BILLING_CYCLES.find(
+                  (option) => option.cycle === selectedCycle
+                )
+                return (
+                <article
+                  key={plan.tier}
+                  className={`flex h-full flex-col rounded-[2rem] p-6 sm:p-8 ${
+                    plan.popular
+                      ? 'border-2 border-[#0F766E] bg-white shadow-[0_24px_70px_-38px_rgba(15,118,110,0.55)]'
+                      : 'border border-slate-200 bg-[#F8FAFC]'
+                  }`}
                 >
-                  {t('Launch Your Clinic')}
-                  <ArrowRight className="h-4 w-4" />
-                </Link>
-              </article>
-
-              <article className="flex h-full flex-col rounded-[2rem] border border-slate-200 bg-[#F8FAFC] p-6 sm:p-8">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-sm font-semibold text-[#0F172A]">
-                    {t('Multi-Doctor / Hospital Plan')}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p
+                      className={`text-sm font-semibold ${
+                        plan.popular ? 'text-[#0F766E]' : 'text-[#0F172A]'
+                      }`}
+                    >
+                      {t(plan.name)}
+                    </p>
+                    <span className="rounded-full bg-[#0F766E]/10 px-3 py-1 text-[10px] font-bold uppercase tracking-[0.12em] text-[#0F766E]">
+                      {t('30-Day Free Trial')}
+                    </span>
+                  </div>
+                  {plan.popular && (
+                    <span className="mt-3 inline-flex w-fit rounded-full bg-[#0F766E] px-3 py-1 text-[10px] font-bold uppercase tracking-[0.12em] text-white">
+                      {t('Most Popular')}
+                    </span>
+                  )}
+                  <div
+                    className="mt-5 grid gap-2.5"
+                    role="radiogroup"
+                    aria-label={t('Billing cycle')}
+                  >
+                    {BILLING_CYCLES.map((option) => {
+                      const selected = selectedCycles[plan.tier] === option.cycle
+                      return (
+                        <button
+                          key={option.cycle}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          onClick={() => selectPlanCycle(plan.tier, option.cycle)}
+                          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
+                            selected
+                              ? 'border-teal-600 bg-teal-50/60 shadow-sm'
+                              : 'border-slate-200 bg-white hover:border-teal-600/50'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <span
+                              className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                                selected
+                                  ? 'border-teal-600 bg-teal-600'
+                                  : 'border-slate-300 bg-white'
+                              }`}
+                            >
+                              {selected && (
+                                <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                              )}
+                            </span>
+                            <span
+                              className={`text-xs font-bold uppercase tracking-[0.08em] ${
+                                selected ? 'text-teal-700' : 'text-slate-500'
+                              }`}
+                            >
+                              {t(option.label)}
+                            </span>
+                          </span>
+                          <span className="flex items-center gap-2">
+                            {selected && (
+                              <span className="rounded-full bg-teal-600 px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.1em] text-white">
+                                {t('Selected')}
+                              </span>
+                            )}
+                            <span className="whitespace-nowrap text-xl font-semibold tracking-[-0.04em] text-[#0F172A] sm:text-2xl">
+                              ₹{plan.prices[option.cycle]}
+                              {t(option.suffix)}
+                            </span>
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <p className="mt-4 text-sm leading-6 text-slate-600">
+                    {t(plan.description)}
                   </p>
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500">
-                    <Building className="h-4 w-4" />
-                  </span>
-                </div>
-                <p className="mt-5 text-4xl font-semibold tracking-[-0.04em] text-[#0F172A] sm:text-5xl">
-                  {t('Custom / Clinic')}
-                </p>
-                <p className="mt-3 text-sm leading-6 text-slate-600">
-                  {t('For clinics coordinating multiple doctors, counters, and locations.')}
-                </p>
-                <ul className="mt-7 flex-1 space-y-3">
-                  {HOSPITAL_FEATURES.map((feature) => (
-                    <CheckLine key={feature} label={feature} />
-                  ))}
-                </ul>
-                <Link
-                  to="/doctor"
-                  className="mt-8 inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[#0F172A] bg-white px-5 text-sm font-semibold text-[#0F172A] transition-colors hover:bg-[#0F172A] hover:text-white"
-                >
-                  {t('Request a Hospital Demo')}
-                  <ArrowUpRight className="h-4 w-4" />
-                </Link>
-              </article>
+                  <ul className="mt-6 flex-1 space-y-3">
+                    {plan.features.map((feature) => (
+                      <CheckLine key={feature} label={feature} />
+                    ))}
+                  </ul>
+                  <div className="mt-8 space-y-2.5">
+                    <Link
+                      to={`/doctor?plan=${plan.tier}&cycle=${selectedCycle}`}
+                      onClick={() => rememberPlanCheckout(plan.tier, selectedCycle)}
+                      className={`inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-bold transition-colors ${
+                        plan.popular
+                          ? 'bg-[#0F766E] text-white shadow-sm shadow-[#0F766E]/20 hover:bg-[#115E59]'
+                          : 'border border-[#0F172A] bg-white text-[#0F172A] hover:bg-[#0F172A] hover:text-white'
+                      }`}
+                    >
+                      {t('Subscribe — ₹{price}{suffix}', {
+                        price: plan.prices[selectedCycle],
+                        suffix: t(selectedOption?.suffix ?? '/mo'),
+                      })}
+                      <ArrowRight className="h-4 w-4" />
+                    </Link>
+                    <Link
+                      to={`/doctor-signup?trial=1&plan=${plan.tier}`}
+                      className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-slate-300 bg-white px-5 text-sm font-semibold text-[#0F172A] transition-colors hover:border-[#0F172A] hover:bg-slate-50"
+                    >
+                      {t('Start 30-Day Free Trial')}
+                    </Link>
+                  </div>
+                </article>
+                )
+              })}
             </div>
 
             <p className="mx-auto mt-6 max-w-2xl text-center text-xs leading-5 text-slate-500">
-              {t(
-                'No credit card required. Pilot onboarding is reviewed manually for council verification.'
-              )}
+              {t('No hidden fees. Cancel anytime.')}
             </p>
           </div>
         </section>

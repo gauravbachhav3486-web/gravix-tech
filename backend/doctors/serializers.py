@@ -18,6 +18,7 @@ from .models import (
     HospitalOrganization,
 )
 from .services import official_registry_links, validate_clinic_asset_upload
+from .subscriptions import LAUNCH_PLANS
 
 
 def _public_live_queue(doctor, hospital=None):
@@ -61,6 +62,20 @@ class DoctorProfileSerializer(serializers.ModelSerializer):
         source='get_verification_status_display',
         read_only=True,
     )
+    subscription_tier_display = serializers.CharField(
+        source='get_subscription_tier_display',
+        read_only=True,
+    )
+    billing_cycle_display = serializers.CharField(
+        source='get_billing_cycle_display',
+        read_only=True,
+    )
+    subscription_status_display = serializers.CharField(
+        source='get_subscription_status_display',
+        read_only=True,
+    )
+    trial_days_remaining = serializers.IntegerField(read_only=True)
+    subscription_active = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = DoctorProfile
@@ -77,9 +92,83 @@ class DoctorProfileSerializer(serializers.ModelSerializer):
             'verification_status',
             'verification_status_display',
             'is_active',
+            'subscription_tier',
+            'subscription_tier_display',
+            'billing_cycle',
+            'billing_cycle_display',
+            'trial_ends_at',
+            'trial_days_remaining',
+            'subscription_expires_at',
+            'subscription_status',
+            'subscription_status_display',
+            'subscription_active',
             'created_at',
         ]
         read_only_fields = fields
+
+
+class DoctorSubscriptionSerializer(serializers.ModelSerializer):
+    subscription_tier_display = serializers.CharField(
+        source='get_subscription_tier_display',
+        read_only=True,
+    )
+    billing_cycle_display = serializers.CharField(
+        source='get_billing_cycle_display',
+        read_only=True,
+    )
+    subscription_status_display = serializers.CharField(
+        source='get_subscription_status_display',
+        read_only=True,
+    )
+    trial_days_remaining = serializers.IntegerField(read_only=True)
+    subscription_active = serializers.BooleanField(read_only=True)
+    plans = serializers.SerializerMethodField()
+
+    class Meta:
+        model = DoctorProfile
+        fields = [
+            'subscription_tier',
+            'subscription_tier_display',
+            'billing_cycle',
+            'billing_cycle_display',
+            'trial_ends_at',
+            'trial_days_remaining',
+            'subscription_expires_at',
+            'subscription_status',
+            'subscription_status_display',
+            'subscription_active',
+            'plans',
+        ]
+        read_only_fields = fields
+
+    def get_plans(self, obj):
+        return LAUNCH_PLANS
+
+
+class DoctorSubscriptionPlanSerializer(serializers.Serializer):
+    tier = serializers.ChoiceField(choices=('STARTER', 'PRO', 'HOSPITAL'))
+    cycle = serializers.ChoiceField(
+        choices=('MONTHLY', 'HALF_YEARLY', 'ANNUAL')
+    )
+
+
+class DoctorSubscriptionActivateSerializer(DoctorSubscriptionPlanSerializer):
+    payment_ref = serializers.CharField(max_length=160, trim_whitespace=True)
+    razorpay_order_id = serializers.CharField(
+        max_length=120, required=False, allow_blank=True
+    )
+    razorpay_payment_id = serializers.CharField(
+        max_length=120, required=False, allow_blank=True
+    )
+    razorpay_signature = serializers.CharField(
+        max_length=256, required=False, allow_blank=True
+    )
+
+    def validate_payment_ref(self, value):
+        cleaned = (value or '').strip()
+        if len(cleaned) < 4:
+            raise serializers.ValidationError('A valid payment reference is required.')
+        return cleaned
 
 
 class AdminDoctorProfileSerializer(DoctorProfileSerializer):

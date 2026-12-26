@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import {
@@ -24,23 +24,21 @@ import { useSelectedLocation } from '../hooks/useSelectedLocation'
 import { formatSelectedLocation } from '../data/indiaLocations'
 import { DEMO_RESET_EVENT, resetDemoData } from '../lib/demo'
 import {
-  SHARED_RX_EVENT,
-  SHARED_TESTS_EVENT,
-  formatSharedRxDate,
-  loadAdvisedTests,
-  loadSharedRx,
-} from '../lib/prescriptions'
-import {
-  GRIEVANCE_EVENT,
-  PATIENT_ISSUE_EVENT,
-  loadDoctorIssues,
-  loadPatientComplaints,
-} from '../lib/grievances'
-import { EMERGENCY_EVENT, loadEmergencyAudit } from '../lib/emergency'
-import { AI_REVIEWS_EVENT, loadAiReviews } from '../lib/aiReviews'
+  EVENT_DOT_STYLES,
+  NOTIFICATION_DETAIL_KEYS,
+  NOTIFICATIONS_EVENT,
+  NOTIFICATION_REFRESH_EVENTS,
+  NOTIFICATION_TITLE_KEYS,
+  ROLE_DEFAULT_TAB,
+  buildLocalNotifications,
+  localizeNotificationParams,
+  mergeNotifications,
+  normalizeBackendNotifications,
+  type PortalNotification,
+} from '../lib/notifications'
 import { useLanguage } from '../i18n/LanguageContext'
 import type { TranslationKey } from '../i18n/translations'
-import { LANGUAGE_OPTIONS, getStoredLanguage, translate } from '../i18n/translations'
+import { LANGUAGE_OPTIONS } from '../i18n/translations'
 import {
   DEMO_PERSONA_EVENT,
   DEMO_ROLE_FALLBACK_EMAILS,
@@ -82,17 +80,6 @@ type BeforeInstallPromptEvent = Event & {
   prompt: () => Promise<void>
 }
 
-type NotificationKind = 'rx' | 'test' | 'grievance' | 'emergency' | 'ai'
-
-type PortalNotification = {
-  id: string
-  title: string
-  detail: string
-  timestamp: string
-  sortKey: number
-  kind: NotificationKind
-}
-
 type DemoPortalTarget = {
   role: DemoRole
   to: string
@@ -121,157 +108,6 @@ const resolveDemoPortal = (
 
 const NOTIFICATION_READ_KEY = 'gravix_notification_read'
 const FONT_SCALE_KEY = 'gravix_font_scale'
-
-const KIND_DOT_STYLES: Record<NotificationKind, string> = {
-  rx: 'bg-[#16A6A1]',
-  test: 'bg-sky-500',
-  grievance: 'bg-amber-500',
-  emergency: 'bg-red-500',
-  ai: 'bg-emerald-500',
-}
-
-const parseTime = (value: string): number => {
-  const parsed = new Date(value).getTime()
-  return Number.isNaN(parsed) ? 0 : parsed
-}
-
-const formatNotificationTimestamp = (value: string): string => {
-  if (!value) return 'Just now'
-  if (!value.includes('T')) return value
-  return formatSharedRxDate(value)
-}
-
-const loadAliasEntries = (key: string): Record<string, unknown>[] => {
-  try {
-    const raw = localStorage.getItem(key)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed) ? (parsed as Record<string, unknown>[]) : []
-  } catch {
-    return []
-  }
-}
-
-const buildNotifications = (): PortalNotification[] => {
-  const notifications: PortalNotification[] = []
-  const lang = getStoredLanguage()
-  const tr = (key: TranslationKey, params?: Record<string, string | number>) =>
-    translate(lang, key, params)
-
-  loadSharedRx().forEach((prescription) => {
-    const medicineCount = prescription.medicines.length
-    notifications.push({
-      id: `rx:${prescription.id}`,
-      title: tr('{doctor} issued Prescription {id}', {
-        doctor: prescription.doctorName,
-        id: prescription.id,
-      }),
-      detail: tr(
-        medicineCount === 1
-          ? '{patient} • {system} • {count} medicine'
-          : '{patient} • {system} • {count} medicines',
-        {
-          patient: prescription.patientName,
-          system: prescription.medicalSystem,
-          count: medicineCount,
-        }
-      ),
-      timestamp: formatNotificationTimestamp(prescription.issuedAt),
-      sortKey: parseTime(prescription.issuedAt),
-      kind: 'rx',
-    })
-  })
-
-  loadAdvisedTests().forEach((test) => {
-    const completed = test.status === 'COMPLETED'
-    const eventAt = test.completedAt ?? test.advisedAt
-    notifications.push({
-      id: `test:${test.id}`,
-      title: completed ? 'Advised Lab Test completed' : 'Advised Lab Test pending',
-      detail: `${test.testName} • ${test.patientName} • ${test.rxId}`,
-      timestamp: formatNotificationTimestamp(eventAt),
-      sortKey: parseTime(eventAt),
-      kind: 'test',
-    })
-  })
-
-  loadAiReviews().forEach((review) => {
-    if (review.status !== 'APPROVED') return
-    const eventAt = review.approvedAt ?? review.updatedAt
-    notifications.push({
-      id: `ai-review:${review.id}:${eventAt}`,
-      title: tr('{doctor} approved AI Summary', {
-        doctor: review.doctorName,
-      }),
-      detail: tr('{report} • Doctor-Reviewed & Signed', {
-        report: review.reportName,
-      }),
-      timestamp: formatNotificationTimestamp(eventAt),
-      sortKey: parseTime(eventAt),
-      kind: 'ai',
-    })
-  })
-
-  loadDoctorIssues().forEach((issue) => {
-    notifications.push({
-      id: `grievance:doctor:${issue.ticketId}`,
-      title: 'Grievance status updated',
-      detail: `${issue.ticketId} • ${issue.status} • ${issue.category}`,
-      timestamp: formatNotificationTimestamp(issue.timestamp),
-      sortKey: parseTime(issue.timestamp),
-      kind: 'grievance',
-    })
-  })
-
-  loadPatientComplaints().forEach((complaint) => {
-    notifications.push({
-      id: `grievance:patient:${complaint.id}`,
-      title: 'Grievance status updated',
-      detail: `${complaint.id} • ${complaint.status} • ${complaint.category}`,
-      timestamp: formatNotificationTimestamp(complaint.timestamp),
-      sortKey: parseTime(complaint.timestamp),
-      kind: 'grievance',
-    })
-  })
-
-  loadEmergencyAudit().forEach((entry, index) => {
-    notifications.push({
-      id: `emergency:${index}:${entry.timestamp}`,
-      title: 'Emergency profile accessed',
-      detail: entry.event,
-      timestamp: formatNotificationTimestamp(entry.timestamp),
-      sortKey: parseTime(entry.timestamp),
-      kind: 'emergency',
-    })
-  })
-
-  loadAliasEntries('gravix_grievances').forEach((entry, index) => {
-    const id = String(entry.ticketId ?? entry.id ?? index)
-    const timestamp = String(entry.timestamp ?? '')
-    notifications.push({
-      id: `grievance:alias:${id}`,
-      title: 'Grievance status updated',
-      detail: `${id} • ${String(entry.status ?? 'Open')} • ${String(entry.category ?? 'Grievance')}`,
-      timestamp: formatNotificationTimestamp(timestamp),
-      sortKey: parseTime(timestamp),
-      kind: 'grievance',
-    })
-  })
-
-  loadAliasEntries('gravix_emergency_logs').forEach((entry, index) => {
-    const timestamp = String(entry.timestamp ?? '')
-    notifications.push({
-      id: `emergency:alias:${index}:${timestamp}`,
-      title: 'Emergency profile accessed',
-      detail: String(entry.event ?? entry.purpose ?? 'Emergency access logged'),
-      timestamp: formatNotificationTimestamp(timestamp),
-      sortKey: parseTime(timestamp),
-      kind: 'emergency',
-    })
-  })
-
-  return notifications.sort((a, b) => b.sortKey - a.sortKey).slice(0, 30)
-}
 
 const loadReadIds = (): string[] => {
   try {
@@ -673,8 +509,13 @@ const PortalLayout = ({
   const demoRole = ROLE_TO_DEMO_ROLE[role] ?? 'PATIENT'
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
-  const [notifications, setNotifications] = useState<PortalNotification[]>(() =>
-    buildNotifications()
+  const [backendNotifications, setBackendNotifications] = useState<PortalNotification[]>([])
+  const [localNotifications, setLocalNotifications] = useState<PortalNotification[]>(() =>
+    buildLocalNotifications(demoRole)
+  )
+  const notifications = useMemo(
+    () => mergeNotifications(backendNotifications, localNotifications),
+    [backendNotifications, localNotifications]
   )
   const [readIds, setReadIds] = useState<string[]>(() => loadReadIds())
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false)
@@ -734,23 +575,37 @@ const PortalLayout = ({
   }, [])
 
   useEffect(() => {
-    const refresh = () => setNotifications(buildNotifications())
-    const eventNames = [
-      SHARED_RX_EVENT,
-      SHARED_TESTS_EVENT,
-      GRIEVANCE_EVENT,
-      PATIENT_ISSUE_EVENT,
-      EMERGENCY_EVENT,
-      AI_REVIEWS_EVENT,
-      DEMO_RESET_EVENT,
-    ]
+    const refresh = () =>
+      setLocalNotifications(buildLocalNotifications(demoRole, verificationStatus))
+    refresh()
+    const eventNames = [...NOTIFICATION_REFRESH_EVENTS, DEMO_RESET_EVENT]
     eventNames.forEach((eventName) => window.addEventListener(eventName, refresh))
     window.addEventListener('storage', refresh)
     return () => {
       eventNames.forEach((eventName) => window.removeEventListener(eventName, refresh))
       window.removeEventListener('storage', refresh)
     }
-  }, [])
+  }, [demoRole, verificationStatus])
+
+  useEffect(() => {
+    let cancelled = false
+    const fetchNotifications = async () => {
+      try {
+        const payload = await apiRequest<unknown>('/notifications/', { role: demoRole })
+        if (!cancelled) {
+          setBackendNotifications(normalizeBackendNotifications(demoRole, payload))
+        }
+      } catch {
+        if (!cancelled) setBackendNotifications([])
+      }
+    }
+    void fetchNotifications()
+    window.addEventListener(NOTIFICATIONS_EVENT, fetchNotifications)
+    return () => {
+      cancelled = true
+      window.removeEventListener(NOTIFICATIONS_EVENT, fetchNotifications)
+    }
+  }, [demoRole])
 
   useEffect(() => {
     document.documentElement.style.fontSize = `${fontScale}px`
@@ -855,7 +710,8 @@ const PortalLayout = ({
 
   const handleResetDemo = () => {
     resetDemoData()
-    setNotifications([])
+    setBackendNotifications([])
+    setLocalNotifications([])
     setReadIds([])
     setIsMobileMenuOpen(false)
     setIsNotificationsOpen(false)
@@ -871,6 +727,53 @@ const PortalLayout = ({
     const ids = notifications.map((notification) => notification.id)
     setReadIds(ids)
     saveReadIds(ids)
+    void apiRequest<unknown>('/notifications/read-all/', {
+      method: 'POST',
+      role: demoRole,
+    })
+      .then((payload) => {
+        setBackendNotifications(normalizeBackendNotifications(demoRole, payload))
+      })
+      .catch(() => undefined)
+  }
+
+  const handleNotificationClick = (notification: PortalNotification) => {
+    const nextIds = readIds.includes(notification.id) ? readIds : [...readIds, notification.id]
+    setReadIds(nextIds)
+    saveReadIds(nextIds)
+    const target = tabs.some((tab) => tab.key === notification.target_tab)
+      ? notification.target_tab
+      : ROLE_DEFAULT_TAB[demoRole]
+    setActiveTab(target)
+    setIsNotificationsOpen(false)
+  }
+
+  const renderNotificationItem = (notification: PortalNotification) => {
+    const unread = !readIds.includes(notification.id)
+    const params = localizeNotificationParams(lang, notification.params)
+    const title = t(NOTIFICATION_TITLE_KEYS[notification.event_type], params)
+    const detail = t(NOTIFICATION_DETAIL_KEYS[notification.event_type], params)
+    return (
+      <button
+        key={notification.id}
+        type="button"
+        onClick={() => handleNotificationClick(notification)}
+        className={`block w-full rounded-xl px-2 py-2.5 text-left transition hover:bg-slate-50 ${
+          unread ? 'bg-teal-50/50' : ''
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#142D4E]">
+            <span
+              className={`inline-block h-2 w-2 shrink-0 rounded-full ${EVENT_DOT_STYLES[notification.event_type]}`}
+            />
+            <span className="line-clamp-2">{title}</span>
+          </span>
+          <span className="shrink-0 text-[10px] text-slate-400">{notification.timestamp}</span>
+        </div>
+        <p className="mt-1 line-clamp-2 text-[11px] text-slate-600">{detail}</p>
+      </button>
+    )
   }
 
   const handleDemoRoleChange = (value: string) => {
@@ -924,7 +827,7 @@ const PortalLayout = ({
   )
 
   return (
-    <div className="min-h-screen bg-[#F3F6FA] text-slate-800">
+    <div className="h-screen overflow-hidden bg-slate-50 md:flex">
       {toast && (
         <aside
           aria-label={t('Notification')}
@@ -934,9 +837,8 @@ const PortalLayout = ({
         </aside>
       )}
 
-      <div className="flex min-h-screen flex-col md:flex-row">
         {/* Desktop Sidebar */}
-        <aside className="hidden md:sticky md:top-0 md:flex md:h-screen md:w-64 md:flex-col md:shrink-0 md:border-r md:border-white/10 md:bg-[#142D4E] md:text-white">
+        <aside className="hidden md:flex w-64 h-screen flex flex-col justify-between shrink-0 bg-slate-900 text-white overflow-y-auto">
           <div className="flex h-16 items-center gap-3 px-6 border-b border-white/10">
             <Link to="/" className="flex items-center gap-2.5">
               <GravixLogo variant="dark" size="md" />
@@ -974,7 +876,7 @@ const PortalLayout = ({
         </aside>
 
         {/* Mobile Header & Drawer */}
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex-1 h-screen flex flex-col overflow-hidden">
           <header className="sticky top-0 z-40 flex h-16 items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur sm:px-6 md:hidden">
             <div className="flex items-center gap-3">
               <button
@@ -1017,7 +919,7 @@ const PortalLayout = ({
                   onClick={() => setIsNotificationsOpen((value) => !value)}
                   aria-expanded={isNotificationsOpen}
                   aria-controls="mobile-notifications"
-                  aria-label={t('Notifications')}
+                  aria-label={t('notification.heading')}
                   className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50"
                 >
                   <Bell size={18} />
@@ -1032,12 +934,12 @@ const PortalLayout = ({
                   <div
                     id="mobile-notifications"
                     role="dialog"
-                    aria-label={t('Notifications')}
+                    aria-label={t('notification.heading')}
                     className="absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl sm:w-96"
                   >
                     <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
                       <h3 className="text-xs font-bold uppercase tracking-wider text-[#142D4E]">
-                        {t('Notifications')}
+                        {t('notification.heading')}
                       </h3>
                       {unreadCount > 0 && (
                         <button
@@ -1045,31 +947,17 @@ const PortalLayout = ({
                           onClick={handleMarkAllRead}
                           className="text-[11px] font-semibold text-[#16A6A1] hover:underline"
                         >
-                          {t('Mark all read')}
+                          {t('Mark all as read')}
                         </button>
                       )}
                     </div>
                     <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
                       {notifications.length === 0 ? (
                         <p className="py-6 text-center text-xs text-slate-400">
-                          {t('No notifications yet')}
+                          {t('No notifications for this role')}
                         </p>
                       ) : (
-                        notifications.map((n) => {
-                          const unread = !readIds.includes(n.id)
-                          return (
-                            <div key={n.id} className={`py-2.5 ${unread ? 'bg-teal-50/50 px-2 rounded-xl' : ''}`}>
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#142D4E]">
-                                  <span className={`inline-block h-2 w-2 rounded-full ${KIND_DOT_STYLES[n.kind]}`} />
-                                  {n.title}
-                                </span>
-                                <span className="text-[10px] text-slate-400">{n.timestamp}</span>
-                              </div>
-                              <p className="mt-1 text-[11px] text-slate-600">{n.detail}</p>
-                            </div>
-                          )
-                        })
+                        notifications.map(renderNotificationItem)
                       )}
                     </div>
                   </div>
@@ -1193,7 +1081,7 @@ const PortalLayout = ({
                   onClick={() => setIsNotificationsOpen((value) => !value)}
                   aria-expanded={isNotificationsOpen}
                   aria-controls="desktop-notifications"
-                  aria-label={t('Notifications')}
+                  aria-label={t('notification.heading')}
                   className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 transition"
                 >
                   <Bell size={18} />
@@ -1208,12 +1096,12 @@ const PortalLayout = ({
                   <div
                     id="desktop-notifications"
                     role="dialog"
-                    aria-label={t('Notifications')}
+                    aria-label={t('notification.heading')}
                     className="absolute right-0 top-full mt-2 w-96 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl"
                   >
                     <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
                       <h3 className="text-xs font-bold uppercase tracking-wider text-[#142D4E]">
-                        {t('Notifications')}
+                        {t('notification.heading')}
                       </h3>
                       {unreadCount > 0 && (
                         <button
@@ -1221,31 +1109,17 @@ const PortalLayout = ({
                           onClick={handleMarkAllRead}
                           className="text-[11px] font-semibold text-[#16A6A1] hover:underline"
                         >
-                          {t('Mark all read')}
+                          {t('Mark all as read')}
                         </button>
                       )}
                     </div>
                     <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
                       {notifications.length === 0 ? (
                         <p className="py-6 text-center text-xs text-slate-400">
-                          {t('No notifications yet')}
+                          {t('No notifications for this role')}
                         </p>
                       ) : (
-                        notifications.map((n) => {
-                          const unread = !readIds.includes(n.id)
-                          return (
-                            <div key={n.id} className={`py-2.5 ${unread ? 'bg-teal-50/50 px-2 rounded-xl' : ''}`}>
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#142D4E]">
-                                  <span className={`inline-block h-2 w-2 rounded-full ${KIND_DOT_STYLES[n.kind]}`} />
-                                  {n.title}
-                                </span>
-                                <span className="text-[10px] text-slate-400">{n.timestamp}</span>
-                              </div>
-                              <p className="mt-1 text-[11px] text-slate-600">{n.detail}</p>
-                            </div>
-                          )
-                        })
+                        notifications.map(renderNotificationItem)
                       )}
                     </div>
                   </div>
@@ -1254,7 +1128,9 @@ const PortalLayout = ({
             </div>
           </div>
 
-          <main className="mt-4 flex-1 p-4 sm:p-6 md:p-8">{children}</main>
+          <main className="mt-4 flex-1 p-4 pb-8">
+            {children}
+          </main>
         </div>
       </div>
     </div>

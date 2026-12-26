@@ -7,6 +7,9 @@ from .views import (
     DoctorCertificateUploadView,
     DoctorCredentialAuditView,
     DoctorListView,
+    DoctorSubscriptionActivateView,
+    DoctorSubscriptionCreateOrderView,
+    DoctorSubscriptionView,
     HospitalAcceptView,
     HospitalInviteView,
     HospitalMDOversightView,
@@ -16,6 +19,8 @@ from .views import (
     IndiaDirectoryView,
     IndiaPlacesView,
     MyClinicWorkspaceView,
+    MyPatientDirectoryView,
+    MyPatientRecordsView,
     PatientTimelineView,
 )
 
@@ -67,6 +72,21 @@ urlpatterns = [
         name='hospital-md-oversight',
     ),
     path(
+        'subscription/',
+        DoctorSubscriptionView.as_view(),
+        name='doctor-subscription-detail',
+    ),
+    path(
+        'subscription/create-order/',
+        DoctorSubscriptionCreateOrderView.as_view(),
+        name='doctor-subscription-create-order',
+    ),
+    path(
+        'subscription/activate/',
+        DoctorSubscriptionActivateView.as_view(),
+        name='doctor-subscription-activate',
+    ),
+    path(
         'me/workspace/',
         MyClinicWorkspaceView.as_view(),
         name='clinic-my-workspace',
@@ -90,6 +110,16 @@ urlpatterns = [
         'me/credential-audit/',
         DoctorCredentialAuditView.as_view(),
         name='doctor-credential-audit',
+    ),
+    path(
+        'my-patients/',
+        MyPatientDirectoryView.as_view(),
+        name='doctor-my-patients',
+    ),
+    path(
+        'my-patients/<uuid:patient_id>/records/',
+        MyPatientRecordsView.as_view(),
+        name='doctor-my-patient-records',
     ),
     path(
         'patients/<uuid:patient_id>/timeline/',

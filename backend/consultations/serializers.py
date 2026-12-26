@@ -417,6 +417,8 @@ class MedicineCatalogSerializer(serializers.ModelSerializer):
         source='get_medical_system_display',
         read_only=True,
     )
+    strength = serializers.CharField(source='default_strength', read_only=True)
+    system = serializers.CharField(source='medical_system', read_only=True)
 
     class Meta:
         model = MedicineCatalog
@@ -427,8 +429,16 @@ class MedicineCatalogSerializer(serializers.ModelSerializer):
             'dosage_form',
             'dosage_form_label',
             'default_strength',
+            'strength',
+            'default_dosage',
+            'default_duration',
+            'default_instructions',
             'medical_system',
+            'system',
             'medical_system_label',
+            'regulatory_authority',
+            'registration_code',
+            'is_registered',
             'is_schedule_x',
             'is_pediatric_friendly',
         ]
@@ -479,9 +489,10 @@ class DoctorFavoriteMedicineSerializer(serializers.ModelSerializer):
         medicine = MedicineCatalog.objects.filter(
             pk=value,
             is_active=True,
+            is_registered=True,
         ).first()
         if medicine is None:
-            raise serializers.ValidationError('Medicine not found in the active catalog')
+            raise serializers.ValidationError('Medicine not found in the registered catalog')
         return medicine
 
     def create(self, validated_data):

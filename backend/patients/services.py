@@ -13,6 +13,15 @@ def _pk(value):
     return getattr(value, 'pk', value)
 
 
+def get_consented_patient_ids(doctor_id) -> list[str]:
+    """Public contract returning active consent patient IDs for a doctor."""
+    return [
+        str(pid)
+        for pid in ConsentGrant.objects.filter(doctor_id=doctor_id, is_active=True)
+        .values_list('patient_id', flat=True)
+    ]
+
+
 def check_doctor_consent(patient_id, doctor_id) -> bool:
     """Return True only when an active patient -> doctor consent grant exists."""
     if not patient_id or not doctor_id:

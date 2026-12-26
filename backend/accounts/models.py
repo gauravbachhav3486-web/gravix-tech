@@ -55,3 +55,42 @@ class PlatformUser(models.Model):
 
     def __str__(self):
         return f"{self.email} ({self.role})"
+
+
+class Notification(models.Model):
+    class Role(models.TextChoices):
+        PATIENT = 'PATIENT', 'Patient'
+        DOCTOR = 'DOCTOR', 'Doctor'
+        RECEPTIONIST = 'RECEPTIONIST', 'Receptionist'
+        SUPER_ADMIN = 'SUPER_ADMIN', 'Super Admin'
+
+    class EventType(models.TextChoices):
+        APPOINTMENT_BOOKED = 'APPOINTMENT_BOOKED', 'Appointment Booked'
+        TOKEN_ISSUED = 'TOKEN_ISSUED', 'Token Issued'
+        RX_ISSUED = 'RX_ISSUED', 'Smart Rx Issued'
+        REFUND_UPDATED = 'REFUND_UPDATED', 'Refund Updated'
+        EMERGENCY_QR_ACCESSED = 'EMERGENCY_QR_ACCESSED', 'Emergency QR Accessed'
+        REPORT_UPLOADED = 'REPORT_UPLOADED', 'Report Uploaded'
+        DOCTOR_VERIFIED = 'DOCTOR_VERIFIED', 'Doctor Verified'
+        TRIAL_REMINDER = 'TRIAL_REMINDER', 'Trial Reminder'
+        UPI_PAYMENT_RECEIVED = 'UPI_PAYMENT_RECEIVED', 'UPI Payment Received'
+        CERT_PENDING_REVIEW = 'CERT_PENDING_REVIEW', 'Certificate Pending Review'
+        GRIEVANCE_UPDATED = 'GRIEVANCE_UPDATED', 'Grievance Updated'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    role = models.CharField(max_length=20, choices=Role.choices, db_index=True)
+    event_type = models.CharField(max_length=40, choices=EventType.choices, db_index=True)
+    recipient_email = models.CharField(max_length=254, blank=True, db_index=True)
+    recipient_profile_id = models.UUIDField(null=True, blank=True, db_index=True)
+    clinic_slug = models.CharField(max_length=160, blank=True, db_index=True)
+    params = models.JSONField(default=dict, blank=True)
+    target_tab = models.CharField(max_length=40, blank=True)
+    is_read = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = 'accounts_notification'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.role} / {self.event_type} / {self.id}"

@@ -4,7 +4,10 @@ from urllib.parse import quote_plus
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models.functions import Lower
+from django.utils import timezone
 from django.utils.text import slugify
+
+from .subscriptions import default_trial_ends_at
 
 
 COUNCIL_REG_DUPLICATE_MESSAGE = (
@@ -57,6 +60,22 @@ class DoctorProfile(models.Model):
         )
         REJECTED = 'REJECTED', 'Rejected'
 
+    class SubscriptionTier(models.TextChoices):
+        TRIAL = 'TRIAL', '30-Day Free Trial'
+        STARTER = 'STARTER', 'Clinic Starter'
+        PRO = 'PRO', 'Clinic Pro'
+        HOSPITAL = 'HOSPITAL', 'Hospital Hub'
+
+    class BillingCycle(models.TextChoices):
+        TRIAL = 'TRIAL', 'Trial'
+        MONTHLY = 'MONTHLY', 'Monthly'
+        HALF_YEARLY = 'HALF_YEARLY', '6 Months'
+        ANNUAL = 'ANNUAL', '1 Year'
+
+    class SubscriptionStatus(models.TextChoices):
+        ACTIVE = 'ACTIVE', 'Active'
+        EXPIRED = 'EXPIRED', 'Expired'
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     full_name = models.CharField(max_length=150)
     email = models.EmailField(unique=True)
@@ -80,7 +99,40 @@ class DoctorProfile(models.Model):
         default=VerificationStatus.PENDING,
     )
     is_active = models.BooleanField(default=True)
+    subscription_tier = models.CharField(
+        max_length=20,
+        choices=SubscriptionTier.choices,
+        default=SubscriptionTier.TRIAL,
+    )
+    billing_cycle = models.CharField(
+        max_length=20,
+        choices=BillingCycle.choices,
+        default=BillingCycle.TRIAL,
+    )
+    trial_ends_at = models.DateTimeField(default=default_trial_ends_at)
+    subscription_expires_at = models.DateTimeField(null=True, blank=True)
+    subscription_status = models.CharField(
+        max_length=20,
+        choices=SubscriptionStatus.choices,
+        default=SubscriptionStatus.ACTIVE,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def trial_days_remaining(self):
+        if not self.trial_ends_at:
+            return 0
+        seconds = (self.trial_ends_at - timezone.now()).total_seconds()
+        return max(0, int((seconds + 86399) // 86400))
+
+    @property
+    def subscription_active(self):
+        if self.subscription_status != self.SubscriptionStatus.ACTIVE:
+            return False
+        now = timezone.now()
+        if self.subscription_expires_at and self.subscription_expires_at > now:
+            return True
+        return bool(self.trial_ends_at and self.trial_ends_at > now)
 
     class Meta:
         db_table = 'doctors_doctor_profile'

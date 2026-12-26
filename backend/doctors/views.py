@@ -6,6 +6,7 @@ import os
 import re
 import urllib.error
 import urllib.request
+from datetime import timedelta
 from difflib import SequenceMatcher
 from urllib.parse import parse_qs, quote_plus, unquote, unquote_plus, urlencode, urlparse
 from uuid import UUID
@@ -40,6 +41,7 @@ from .credentialing import (
     certificate_watermark_text,
     process_certificate_upload,
 )
+from .patient_directory import get_doctor_patient_records, get_doctor_patients
 from .models import (
     ClinicStaff,
     ClinicWorkspace,
@@ -53,6 +55,9 @@ from .serializers import (
     ClinicWorkspaceSerializer,
     ClinicWorkspaceUpdateSerializer,
     DoctorProfileSerializer,
+    DoctorSubscriptionActivateSerializer,
+    DoctorSubscriptionPlanSerializer,
+    DoctorSubscriptionSerializer,
     HospitalCreateSerializer,
     HospitalInviteSerializer,
     HospitalMembershipSerializer,
@@ -60,6 +65,11 @@ from .serializers import (
     HospitalPublicSerializer,
 )
 from .services import REQUIRED_VERIFICATION_STATUS, get_doctor, list_doctors
+from .subscriptions import (
+    create_razorpay_order,
+    plan_details,
+    verify_razorpay_signature,
+)
 
 
 OPENSTREETMAP_SEARCH_URL = 'https://nominatim.openstreetmap.org/search'
@@ -3224,6 +3234,42 @@ def _verified_doctor(request):
     return doctor
 
 
+class MyPatientDirectoryView(APIView):
+    permission_classes = [IsDoctorActor]
+
+    def get(self, request):
+        doctor = _verified_doctor(request)
+        search = request.query_params.get('q', '')
+        return Response(
+            {
+                'success': True,
+                'patients': get_doctor_patients(doctor, search),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class MyPatientRecordsView(APIView):
+    permission_classes = [IsDoctorActor]
+
+    def get(self, request, patient_id):
+        doctor = _verified_doctor(request)
+        try:
+            patient_uuid = UUID(str(patient_id))
+        except (TypeError, ValueError):
+            return Response(
+                {'detail': 'patient_id must be a valid UUID'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        records = get_doctor_patient_records(doctor, patient_uuid)
+        if records is None:
+            return Response(
+                {'detail': 'Patient not found in your clinical directory'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(records, status=status.HTTP_200_OK)
+
+
 def _active_staff(request):
     email = request.demo_actor.get('email') or ''
     staff = (
@@ -3812,6 +3858,105 @@ def _as_bool(value):
     if isinstance(value, bool):
         return value
     return str(value or '').strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
+class DoctorSubscriptionView(APIView):
+    permission_classes = [IsDoctorActor]
+
+    def get(self, request):
+        doctor = _current_doctor(request)
+        return Response(DoctorSubscriptionSerializer(doctor).data)
+
+
+class DoctorSubscriptionCreateOrderView(APIView):
+    permission_classes = [IsDoctorActor]
+
+    def post(self, request):
+        doctor = _current_doctor(request)
+        serializer = DoctorSubscriptionPlanSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        order, error = create_razorpay_order(
+            tier=serializer.validated_data['tier'],
+            cycle=serializer.validated_data['cycle'],
+            doctor_id=doctor.id,
+            email=doctor.email,
+        )
+        if error:
+            return Response(
+                {'detail': error, 'razorpay_configured': False},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response(order)
+
+
+class DoctorSubscriptionActivateView(APIView):
+    permission_classes = [IsDoctorActor]
+
+    def post(self, request):
+        doctor = _current_doctor(request)
+        serializer = DoctorSubscriptionActivateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        details = plan_details(data['tier'], data['cycle'])
+        if details is None:
+            return Response(
+                {'detail': 'Unsupported subscription plan.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        order_id = (data.get('razorpay_order_id') or '').strip()
+        payment_id = (data.get('razorpay_payment_id') or '').strip()
+        signature = (data.get('razorpay_signature') or '').strip()
+        if order_id or payment_id or signature:
+            if not (
+                order_id
+                and payment_id
+                and verify_razorpay_signature(
+                    order_id=order_id,
+                    payment_id=payment_id,
+                    signature=signature,
+                )
+            ):
+                return Response(
+                    {'detail': 'Invalid Razorpay payment signature.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        with transaction.atomic():
+            now = timezone.now()
+            base = now
+            if doctor.subscription_expires_at and doctor.subscription_expires_at > now:
+                base = doctor.subscription_expires_at
+            doctor.subscription_tier = data['tier']
+            doctor.billing_cycle = data['cycle']
+            doctor.subscription_expires_at = base + timedelta(days=details['days'])
+            doctor.subscription_status = DoctorProfile.SubscriptionStatus.ACTIVE
+            doctor.save(
+                update_fields=[
+                    'subscription_tier',
+                    'billing_cycle',
+                    'subscription_expires_at',
+                    'subscription_status',
+                ]
+            )
+            record_audit_log(
+                actor_id=doctor.id,
+                actor_role='DOCTOR',
+                action_type='DOCTOR_SUBSCRIPTION_ACTIVATED',
+                resource_type='DOCTOR_PROFILE',
+                metadata={
+                    'tier': data['tier'],
+                    'cycle': data['cycle'],
+                    'amount_inr': details['amount_inr'],
+                    'days': details['days'],
+                    'payment_ref_tail': data['payment_ref'][-4:],
+                },
+            )
+
+        payload = DoctorSubscriptionSerializer(doctor).data
+        payload['plan'] = details
+        payload['payment_ref'] = data['payment_ref']
+        return Response(payload)
 
 
 def _certificate_audit_payload(doctor):

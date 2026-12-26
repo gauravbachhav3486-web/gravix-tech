@@ -1,6 +1,14 @@
 import type { Language } from '../i18n/translations'
 
-export type MedicineDosageForm = 'TABLET' | 'SYRUP' | 'DROPS' | 'CAPSULE' | 'INJECTION'
+export type MedicineDosageForm =
+  | 'TABLET'
+  | 'SYRUP'
+  | 'SUSPENSION'
+  | 'DROPS'
+  | 'CAPSULE'
+  | 'INJECTION'
+  | 'OINTMENT'
+  | 'INHALER'
 
 export type MedicineCatalogItem = {
   id: string
@@ -9,8 +17,16 @@ export type MedicineCatalogItem = {
   dosage_form: MedicineDosageForm
   dosage_form_label: string
   default_strength: string
+  strength?: string
+  default_dosage?: string
+  default_duration?: string
+  default_instructions?: string
   medical_system: string
+  system?: string
   medical_system_label: string
+  regulatory_authority?: string
+  registration_code?: string
+  is_registered?: boolean
   is_schedule_x: boolean
   is_pediatric_friendly: boolean
 }
@@ -224,13 +240,19 @@ export const formatCatalogMedicine = (medicine: MedicineCatalogItem): string => 
   const prefix =
     medicine.dosage_form === 'SYRUP'
       ? 'Syp.'
-      : medicine.dosage_form === 'DROPS'
-        ? 'Drops'
-        : medicine.dosage_form === 'INJECTION'
-          ? 'Inj.'
-          : medicine.dosage_form === 'CAPSULE'
-            ? 'Cap.'
-            : 'Tab.'
+      : medicine.dosage_form === 'SUSPENSION'
+        ? 'Susp.'
+        : medicine.dosage_form === 'DROPS'
+          ? 'Drops'
+          : medicine.dosage_form === 'INJECTION'
+            ? 'Inj.'
+            : medicine.dosage_form === 'CAPSULE'
+              ? 'Cap.'
+              : medicine.dosage_form === 'OINTMENT'
+                ? 'Oint.'
+                : medicine.dosage_form === 'INHALER'
+                  ? 'Inh.'
+                  : 'Tab.'
   const strength = medicine.default_strength ? ` ${medicine.default_strength}` : ''
   return `${prefix} ${medicine.brand_name}${strength}`
 }

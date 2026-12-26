@@ -849,7 +849,7 @@ const PortalLayout = ({
             </Link>
           </div>
 
-          <nav className="flex-1 space-y-1 p-4 overflow-y-auto" aria-label={t('Portal navigation')}>
+          <nav className="flex-1 space-y-1 p-4" aria-label={t('Portal navigation')}>
             {tabs.map((tab) => {
               const active = tab.key === activeTab
               return (
@@ -1128,11 +1128,10 @@ const PortalLayout = ({
             </div>
           </div>
 
-          <main className="mt-4 flex-1 p-4 pb-8">
+          <main className="flex-1 overflow-y-auto px-6 py-6">
             {children}
           </main>
         </div>
-      </div>
     </div>
   )
 }

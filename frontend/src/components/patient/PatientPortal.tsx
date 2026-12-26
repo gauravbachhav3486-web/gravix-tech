@@ -605,10 +605,12 @@ const PatientPortal = () => {
   const navigate = useNavigate()
   const { lang, setLang, t, tStatus } = useLanguage()
   const [workspaceTab, setWorkspaceTab] = useState<'health' | 'book' | 'family'>('health')
+  const [showAllSlots, setShowAllSlots] = useState(false)
   const [view, setViewState] = useState('dashboard')
   const setView = (next: string) => {
     setViewState(next)
-    if (next === 'health-vault' || next === 'ai-summaries' || next === 'prescriptions' || next === 'dashboard') setWorkspaceTab('health')
+    if (next === 'prescriptions' || next === 'dashboard') setWorkspaceTab('health')
+    else if (next === 'health-vault' || next === 'ai-summaries') setWorkspaceTab('family')
     else if (next === 'find-doctors') setWorkspaceTab('book')
     else if (next === 'emergency-card' || next === 'dpdp-consent' || next === 'report-doctor-issue') setWorkspaceTab('family')
   }
@@ -2304,6 +2306,7 @@ const PatientPortal = () => {
   )
   const visiblePrescriptions = livePrescriptions.filter(belongsToActiveMember)
   const visibleSlots = liveSlots.filter(belongsToActiveMember)
+  const visibleSlotsForDisplay = showAllSlots ? visibleSlots : visibleSlots.slice(0, 5)
   const visibleAdvisedTests = liveAdvisedTests.filter(belongsToActiveMember)
 
   const consentsGranted =
@@ -2539,6 +2542,15 @@ const PatientPortal = () => {
               <span className="text-xs font-medium text-slate-500">
                 {t('48-hour transparent refund window')}
               </span>
+              {!showAllSlots && visibleSlots.length > 5 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllSlots(true)}
+                  className="rounded-xl border border-[#16A6A1] px-3 py-1.5 text-xs font-semibold text-[#16A6A1]"
+                >
+                  Show All
+                </button>
+              )}
             </div>
             {visibleSlots.length === 0 ? (
               <p className="rounded-xl border border-dashed border-slate-200 bg-[#F8FAFC] px-4 py-5 text-sm text-slate-500">
@@ -2548,7 +2560,7 @@ const PatientPortal = () => {
               </p>
             ) : (
               <div className="space-y-3">
-                {visibleSlots.map((slot) => (
+                {visibleSlotsForDisplay.map((slot) => (
                   <div
                     key={slot.id}
                     className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-4"
@@ -2742,33 +2754,10 @@ const PatientPortal = () => {
             </div>
           </div>
 
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-[0_2px_10px_rgba(20,45,78,0.04)] p-6">
-            <h3 className="text-sm font-semibold uppercase tracking-wider text-[#16A6A1] mb-4">
-              
-              {t("Recent Activity")}
-            </h3>
-            {audit.length === 0 ? (
-              <p className="text-sm text-slate-500">
-                {t('No recent activity for {name} yet.', { name: activeMemberName })}
-              </p>
-            ) : (
-              <ul className="space-y-3">
-                {audit.slice(0, 3).map((entry, index) => (
-                  <li key={`${entry.time}-${index}`} className="flex items-start gap-3 text-sm">
-                    <span className="mt-1.5 w-2 h-2 rounded-full bg-[#16A6A1] flex-shrink-0" />
-                    <span className="text-slate-600">{entry.action}</span>
-                    <span className="ml-auto text-xs text-slate-400 whitespace-nowrap">
-                      {entry.time}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
         </section>
       )}
 
-      {workspaceTab === 'health' && (
+      {workspaceTab === 'family' && (
         <section className="space-y-6">
           <div>
             <h2 className="text-2xl font-bold text-[#142D4E]">{t("Health Vault")}</h2>
@@ -3026,7 +3015,7 @@ const PatientPortal = () => {
         </section>
       )}
 
-      {workspaceTab === 'health' && (
+      {workspaceTab === 'family' && (
         <section className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>

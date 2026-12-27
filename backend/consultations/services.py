@@ -857,6 +857,18 @@ def _next_rx_code(now=None) -> str:
     return f'{prefix}{sequence:04d}'
 
 
+def _clean_medicines(medicines):
+    cleaned = []
+    for item in medicines or []:
+        if isinstance(item, dict):
+            name = str(item.get('name') or item.get('medicine') or '').strip()
+        else:
+            name = str(item).strip()
+        if name:
+            cleaned.append(item)
+    return cleaned
+
+
 @transaction.atomic
 def issue_prescription(
     *,
@@ -882,7 +894,7 @@ def issue_prescription(
         doctor=doctor,
         medical_system=medical_system,
         symptoms=list(symptoms or []),
-        medicines=list(medicines or []),
+        medicines=_clean_medicines(medicines),
         advised_tests=list(advised_tests or []),
         clinical_notes=(clinical_notes or '').strip(),
         patient_weight_kg=patient_weight_kg,

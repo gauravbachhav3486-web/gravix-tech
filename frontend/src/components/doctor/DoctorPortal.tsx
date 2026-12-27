@@ -67,6 +67,16 @@ import type {
 import { useLanguage } from '../../i18n/LanguageContext'
 import type { TranslationKey } from '../../i18n/translations'
 
+const unpackLocalizedInstruction = (value: unknown, language: string): string => {
+  if (typeof value === 'string') return value
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    if (typeof record[language] === 'string') return record[language]
+    if (typeof record.en === 'string') return record.en
+  }
+  return ''
+}
+
 type QueueStatus = 'ai-ready' | 'new-patient' | 'handover'
 
 type QueuePatient = {
@@ -538,6 +548,15 @@ const SPECIALTY_BY_SYSTEM: Record<string, Specialty> = {
 }
 
 const PEDIATRIC_DOSE_OPTIONS = ['2.5 ml', '5 ml', '10 drops']
+
+const DOSAGE_PRESETS = ['1-0-1', '1-1-1', '1-0-0', '0-0-1', 'SOS'] as const
+const SLOT_OPTIONS = [
+  { label: 'Morning', index: 0 },
+  { label: 'Afternoon', index: 1 },
+  { label: 'Night', index: 2 },
+] as const
+const MEAL_TIMING_OPTIONS = ['Before Food', 'After Food', 'Empty Stomach', 'With Water'] as const
+const DURATION_OPTIONS = ['3 Days', '5 Days', '7 Days', '15 Days'] as const
 
 const ADVISED_TEST_OPTIONS = [
   'None',
@@ -1856,6 +1875,27 @@ const DoctorPortal = () => {
 
   const updateRxLine = (lineId: number, patch: Partial<RxLine>) => {
     setRxLines((prev) => prev.map((line) => (line.id === lineId ? { ...line, ...patch } : line)))
+  }
+
+  const toggleDosageSlot = (lineId: number, index: 0 | 1 | 2) => {
+    setRxLines((prev) =>
+      prev.map((line) => {
+        if (line.id !== lineId) return line
+        const match = /^(\d)-(\d)-(\d)$/.exec(line.instruction.trim())
+        const current = match ? [Number(match[1]), Number(match[2]), Number(match[3])] : [0, 0, 0]
+        current[index] = current[index] === 0 ? 1 : 0
+        return { ...line, instruction: current.join('-') }
+      })
+    )
+  }
+
+  const selectMealTiming = (lineId: number, option: string) => {
+    updateRxLine(lineId, { timing: option })
+  }
+
+  const selectDuration = (lineId: number, option: string) => {
+    const days = option.replace(/\D+/g, '')
+    updateRxLine(lineId, { days })
   }
 
   const updateRxMedicineText = (lineId: number, value: string) => {
@@ -3295,7 +3335,14 @@ const DoctorPortal = () => {
                                         {[medicine.dosage, medicine.timing].filter(Boolean).join(' • ') || '—'}
                                       </td>
                                       <td className="py-2 pr-3 text-slate-600">{medicine.duration || '—'}</td>
-                                      <td className="py-2 text-slate-600">{medicine.instructions || '—'}</td>
+                                      <td className="py-2 text-slate-600">
+                                        {medicine.instructions ||
+                                          unpackLocalizedInstruction(
+                                            (medicine as Record<string, unknown>).patient_instructions,
+                                            lang
+                                          ) ||
+                                          '—'}
+                                      </td>
                                     </tr>
                                   ))}
                                 </tbody>
@@ -4818,34 +4865,96 @@ const DoctorPortal = () => {
                               )}
                             </div>
                           )}
-                          <div className="mt-3 flex flex-wrap gap-2">
-                            {SPECIALTY_CONFIG[specialty].chips.map((chip) => (
-                              <button
-                                key={chip}
-                                onClick={() => updateRxLine(line.id, { instruction: chip })}
-                                className={
-                                  line.instruction === chip
-                                    ? 'rounded-full bg-[#16A6A1] px-3 py-2 min-h-[40px] text-xs font-bold text-white'
-                                    : 'rounded-full bg-slate-100 px-3 py-2 min-h-[40px] text-xs font-semibold text-slate-600 hover:bg-[#16A6A1]/10'
-                                }
-                              >
-                                {chip}
-                              </button>
-                            ))}
-                          </div>
-                          <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                            <input
-                              value={line.timing}
-                              onChange={(event) => updateRxLine(line.id, { timing: event.target.value })}
-                              placeholder={t("Timing (e.g., After Food)")}
-                              className="rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-[#16A6A1] focus:outline-none"
-                            />
-                            <input
-                              value={line.days}
-                              onChange={(event) => updateRxLine(line.id, { days: event.target.value })}
-                              placeholder={t("Days (e.g., 5)")}
-                              className="rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-[#16A6A1] focus:outline-none"
-                            />
+                          <div className="mt-3 space-y-2">
+                            <div>
+                              <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-500">Dosage</p>
+                              <div className="flex flex-wrap gap-2">
+                                {SLOT_OPTIONS.map((slot) => {
+                                  const match = /^(\d)-(\d)-(\d)$/.exec(line.instruction.trim())
+                                  const count = match ? Number(match[slot.index + 1]) : 0
+                                  const active = count > 0
+                                  return (
+                                    <button
+                                      key={slot.label}
+                                      type="button"
+                                      onClick={() => toggleDosageSlot(line.id, slot.index)}
+                                      className={
+                                        active
+                                          ? 'rounded-full bg-[#16A6A1] px-3 py-2 min-h-[40px] text-xs font-bold text-white'
+                                          : 'rounded-full bg-slate-100 px-3 py-2 min-h-[40px] text-xs font-semibold text-slate-600 hover:bg-[#16A6A1]/10'
+                                      }
+                                    >
+                                      {slot.label}
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                              <div className="mt-2 flex flex-wrap gap-2">
+                                {DOSAGE_PRESETS.map((preset) => {
+                                  const presetValue = preset === 'SOS' ? '1-1-1' : preset
+                                  const active = line.instruction === presetValue
+                                  return (
+                                    <button
+                                      key={preset}
+                                      type="button"
+                                      onClick={() => updateRxLine(line.id, { instruction: presetValue })}
+                                      className={
+                                        active
+                                          ? 'rounded-full bg-[#16A6A1] px-3 py-2 min-h-[40px] text-xs font-bold text-white'
+                                          : 'rounded-full bg-slate-100 px-3 py-2 min-h-[40px] text-xs font-semibold text-slate-600 hover:bg-[#16A6A1]/10'
+                                      }
+                                    >
+                                      {preset}
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                            </div>
+                            <div>
+                              <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-500">Meal Timing</p>
+                              <div className="flex flex-wrap gap-2">
+                                {MEAL_TIMING_OPTIONS.map((option) => {
+                                  const active = line.timing === option
+                                  return (
+                                    <button
+                                      key={option}
+                                      type="button"
+                                      onClick={() => selectMealTiming(line.id, option)}
+                                      className={
+                                        active
+                                          ? 'rounded-full bg-[#16A6A1] px-3 py-2 min-h-[40px] text-xs font-bold text-white'
+                                          : 'rounded-full bg-slate-100 px-3 py-2 min-h-[40px] text-xs font-semibold text-slate-600 hover:bg-[#16A6A1]/10'
+                                      }
+                                    >
+                                      {option}
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                            </div>
+                            <div>
+                              <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-500">Duration</p>
+                              <div className="flex flex-wrap gap-2">
+                                {DURATION_OPTIONS.map((option) => {
+                                  const days = option.replace(/\D+/g, '')
+                                  const active = line.days === days
+                                  return (
+                                    <button
+                                      key={option}
+                                      type="button"
+                                      onClick={() => selectDuration(line.id, option)}
+                                      className={
+                                        active
+                                          ? 'rounded-full bg-[#16A6A1] px-3 py-2 min-h-[40px] text-xs font-bold text-white'
+                                          : 'rounded-full bg-slate-100 px-3 py-2 min-h-[40px] text-xs font-semibold text-slate-600 hover:bg-[#16A6A1]/10'
+                                      }
+                                    >
+                                      {option}
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                            </div>
                           </div>
                           <DosageTiming instruction={line.instruction} timing={line.timing} />
                           {line.medicine.trim() && (

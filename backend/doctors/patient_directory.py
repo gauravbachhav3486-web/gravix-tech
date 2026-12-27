@@ -17,6 +17,22 @@ def _iso(value):
     return value.isoformat() if value is not None else None
 
 
+def _unpack_localized(value, language: str = 'en') -> str:
+    """Return a clean string from a localized object/string for the given language."""
+    if value is None or value == '':
+        return ''
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for code in (language, 'en'):
+            if code in value and isinstance(value[code], str):
+                return value[code]
+        return ''
+    if isinstance(value, (list, tuple)) and len(value) == 1:
+        return str(value[0])
+    return str(value)
+
+
 def doctor_patient_ids(doctor) -> set[str]:
     """Patients linked to the doctor by appointment, walk-in, Rx, or active consent."""
     slot_ids = set(
@@ -93,13 +109,22 @@ def get_doctor_patients(doctor, search: str = '') -> list[dict]:
 
 def _serialize_medicine(entry) -> dict:
     if isinstance(entry, dict):
+        name = str(entry.get('medicine') or entry.get('name') or entry.get('brand_name') or '').strip()
+        dosage = str(entry.get('dosage') or '')
+        duration = str(entry.get('duration') or entry.get('days') or '')
+        timing = str(entry.get('timing') or '')
+        instructions = entry.get('instructions')
+        if instructions is None or instructions == '':
+            instructions = entry.get('patient_instructions')
+        instructions = _unpack_localized(instructions)
+        generic_salt = str(entry.get('generic_salt') or '')
         return {
-            'medicine': str(entry.get('medicine') or entry.get('brand_name') or ''),
-            'dosage': str(entry.get('dosage') or ''),
-            'duration': str(entry.get('duration') or entry.get('days') or ''),
-            'timing': str(entry.get('timing') or ''),
-            'instructions': str(entry.get('instructions') or entry.get('patient_instructions') or ''),
-            'generic_salt': str(entry.get('generic_salt') or ''),
+            'medicine': name,
+            'dosage': dosage,
+            'duration': duration,
+            'timing': timing,
+            'instructions': instructions,
+            'generic_salt': generic_salt,
         }
     return {
         'medicine': str(entry),

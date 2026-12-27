@@ -19,6 +19,36 @@ from .services import verify_rx_integrity
 UPI_ID_PATTERN = r'^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$'
 
 
+def normalize_medicine_row(row):
+    """Normalize a medicine row, dropping rows with a blank name."""
+    if isinstance(row, str):
+        name = row.strip()
+        if not name:
+            return None
+        return {
+            'medicine': name,
+            'dosage': '',
+            'duration': '',
+            'timing': '',
+            'instructions': '',
+            'generic_salt': '',
+        }
+    if not isinstance(row, dict):
+        return None
+    name = str(row.get('name') or row.get('medicine') or '').strip()
+    if not name:
+        return None
+    return {
+        'medicine': name,
+        'dosage': str(row.get('dosage') or ''),
+        'duration': str(row.get('duration') or row.get('days') or ''),
+        'timing': str(row.get('timing') or ''),
+        'instructions': str(row.get('instructions') or ''),
+        'generic_salt': str(row.get('generic_salt') or ''),
+    }
+
+
+
 class ConsultationSlotSerializer(serializers.ModelSerializer):
     patient_id = serializers.UUIDField(read_only=True)
     patient_name = serializers.CharField(source='patient.full_name', read_only=True)
@@ -351,7 +381,11 @@ class PrescriptionIssueSerializer(serializers.Serializer):
             for item in attrs.get('symptoms', [])
             if str(item).strip()
         ]
-        medicines = [item for item in attrs.get('medicines', []) if item]
+        medicines = [
+            normalized
+            for normalized in (normalize_medicine_row(item) for item in attrs.get('medicines', []))
+            if normalized is not None
+        ]
         if not symptoms and not medicines:
             raise serializers.ValidationError(
                 'At least one symptom or medicine is required'

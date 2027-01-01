@@ -19,6 +19,9 @@ from doctors.services import catalog_system_for_doctor
 from patients.services import get_patient_by_emergency_token
 from super_admin.services import record_audit_log
 
+from accounts.models import Notification
+from accounts.notifications import create_notification
+
 from .models import (
     ConsultationSlot,
     DigitalPrescription,
@@ -842,19 +845,14 @@ def generate_rx_pdf_bytes(rx: DigitalPrescription) -> bytes:
 def _next_rx_code(now=None) -> str:
     now = now or timezone.now()
     prefix = f'GRX-RX-{now.year}-'
-    last_code = (
-        DigitalPrescription.objects.filter(rx_code__startswith=prefix)
-        .order_by('-rx_code')
-        .values_list('rx_code', flat=True)
-        .first()
-    )
-    sequence = 1
-    if last_code:
-        try:
-            sequence = int(last_code.rsplit('-', 1)[1]) + 1
-        except (IndexError, ValueError):
-            sequence = 1
-    return f'{prefix}{sequence:04d}'
+    max_sequence = 0
+    for code in DigitalPrescription.objects.filter(rx_code__startswith=prefix).values_list(
+        'rx_code', flat=True
+    ):
+        suffix = code.rsplit('-', 1)[-1]
+        if suffix.isdigit():
+            max_sequence = max(max_sequence, int(suffix))
+    return f'{prefix}{max_sequence + 1:04d}'
 
 
 def _clean_medicines(medicines):
@@ -902,6 +900,17 @@ def issue_prescription(
     )
     rx.hmac_signature = compute_rx_hmac(rx)
     rx.save()
+
+    if (
+        consultation is not None
+        and consultation.queue_status not in TERMINAL_QUEUE_STATUSES
+    ):
+        advance_consultation_state(
+            consultation,
+            ConsultationSlot.QueueStatus.COMPLETED,
+            actor_id=actor_id,
+            actor_role='DOCTOR',
+        )
 
     for advised_test in rx.advised_tests:
         test_name = (
@@ -1002,6 +1011,22 @@ def escalate_stale_refunds(queryset=None) -> int:
     return len(stale_refunds)
 
 
+def _notify_consultation_completed(slot: ConsultationSlot) -> None:
+    if Notification.objects.filter(
+        role='PATIENT',
+        event_type='CONSULTATION_COMPLETED',
+        recipient_profile_id=slot.patient_id,
+    ).exists():
+        return
+    create_notification(
+        role='PATIENT',
+        event_type='CONSULTATION_COMPLETED',
+        params={'doctor_name': slot.doctor.full_name},
+        recipient_email=slot.patient.email,
+        recipient_profile_id=slot.patient.id,
+    )
+
+
 @transaction.atomic
 def advance_consultation_state(
     slot: ConsultationSlot,
@@ -1045,6 +1070,8 @@ def advance_consultation_state(
             'payment_status': payment_status,
         },
     )
+    if new_status == ConsultationSlot.QueueStatus.COMPLETED:
+        _notify_consultation_completed(slot)
     return slot
 
 

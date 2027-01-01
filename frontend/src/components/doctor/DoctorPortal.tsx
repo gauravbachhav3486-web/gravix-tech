@@ -1,11 +1,27 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import {
+  Check,
+  ChevronDown,
+  ClipboardList,
+  Clock3,
+  FlaskConical,
+  IndianRupee,
+  PenLine,
+  Phone,
+  QrCode,
+  Search,
+  Share2,
+  Sparkles,
+  Users,
+} from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import PortalLayout from '../PortalLayout'
 import DosageTiming from '../DosageTiming'
 import CouncilVerifiedBadge from '../CouncilVerifiedBadge'
 import EmptyState from '../EmptyState'
 import HospitalWorkspace from './HospitalWorkspace'
+import DoctorProfileDrawer from './DoctorProfileDrawer'
 import TableQrStandee from '../TableQrStandee'
 import {
   addDoctorIssue,
@@ -47,6 +63,7 @@ import {
   downloadProtectedFile,
   fetchProtectedBlob,
   getActivePersona,
+  logoutUser,
   setActivePersona,
   unwrapList,
 } from '../../lib/apiClient'
@@ -77,7 +94,7 @@ const unpackLocalizedInstruction = (value: unknown, language: string): string =>
   return ''
 }
 
-type QueueStatus = 'ai-ready' | 'new-patient' | 'handover'
+type QueueStatus = 'WAITING' | 'IN_CONSULT' | 'COMPLETED'
 
 type QueuePatient = {
   id: string
@@ -404,6 +421,11 @@ type ClinicStaffMember = {
   id: string
   staff_name: string
   email: string
+  staff_phone: string
+  invite_code: string
+  clinic_closing_time: string
+  clinic_closing_time_display: string
+  desk_takeover_by_doctor: boolean
   is_active: boolean
 }
 
@@ -422,6 +444,10 @@ type ClinicWorkspace = {
   google_maps_url: string
   clinic_upi_id: string
   is_active: boolean
+  clinic_closing_time: string
+  clinic_closing_time_display: string
+  active_staff_count: number
+  desk_takeover_by_doctor: boolean
   print_mode: 'FULL_DIGITAL_LETTERHEAD' | 'PRE_PRINTED_A4_MARGIN'
   print_mode_label: string
   signature_available: boolean
@@ -433,8 +459,11 @@ type ClinicWorkspace = {
     full_name: string
     medical_system: string
     specialty: string
+    qualification: string
     council_reg_no: string
     verification_status: string
+    is_verified: boolean
+    live_opd_status: string
   }
   staff: ClinicStaffMember[]
 }
@@ -452,8 +481,51 @@ type ClinicDraft = {
   theme_color: string
   google_maps_url: string
   clinic_upi_id: string
+  clinic_closing_time: string
   is_active: boolean
   print_mode: 'FULL_DIGITAL_LETTERHEAD' | 'PRE_PRINTED_A4_MARGIN'
+}
+
+type StaffInvitePayload = {
+  id: string
+  invite_code: string
+  staff_name: string
+  staff_phone: string
+  clinic_name: string
+  clinic_slug: string
+  clinic_closing_time: string
+  clinic_closing_time_display: string
+  join_path: string
+  join_url: string
+  is_active: boolean
+  created_at: string
+}
+
+type StaffRevokeResponse = {
+  detail: string
+  staff_id: string
+  is_active: boolean
+  active_staff_count: number
+  desk_takeover_by_doctor: boolean
+  workspace: ClinicWorkspace
+}
+
+type DeskTakeoverResponse = {
+  desk_takeover_by_doctor: boolean
+  active_staff_count: number
+  staff_name: string
+  invite_code: string
+  workspace: ClinicWorkspace
+}
+
+const formatClinicClock = (value: string) => {
+  const match = /^(\d{1,2}):(\d{2})/.exec(value || '')
+  if (!match) return value || ''
+  const hours = Number(match[1])
+  const minutes = match[2]
+  const suffix = hours >= 12 ? 'PM' : 'AM'
+  const displayHour = hours % 12 || 12
+  return `${displayHour}:${minutes} ${suffix}`
 }
 
 const formatLiveDate = (value: string) =>
@@ -465,9 +537,22 @@ const formatLiveDate = (value: string) =>
     minute: '2-digit',
   })
 
-const liveQueueStatus = (slot: ApiSlot): QueueStatus => {
-  if (slot.queue_status === 'IN_CONSULT') return 'handover'
-  return slot.has_uploaded_report ? 'ai-ready' : 'new-patient'
+const patientInitials = (name: string) =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => Array.from(part)[0] ?? '')
+    .join('')
+    .toUpperCase() || 'P'
+
+const focusSmartRxMedicineInput = () => {
+  window.setTimeout(() => {
+    const input = document.getElementById('smart-rx-medicine-input') as HTMLInputElement | null
+    if (!input) return
+    input.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    input.focus({ preventScroll: true })
+  }, 180)
 }
 
 const grievanceStatus = (status: string): DoctorIssue['status'] => {
@@ -486,17 +571,17 @@ const TABS = [
 ]
 
 const STATUS_META: Record<QueueStatus, { label: string; classes: string }> = {
-  'ai-ready': {
-    label: 'Report Uploaded + AI Ready',
-    classes: 'bg-[#16A6A1]/10 text-[#16A6A1]',
+  WAITING: {
+    label: 'Waiting',
+    classes: 'bg-slate-100 text-slate-600',
   },
-  'new-patient': {
-    label: 'New Patient • No Report',
-    classes: 'bg-amber-100 text-amber-700',
+  IN_CONSULT: {
+    label: 'In Consult',
+    classes: 'bg-[#16A6A1]/10 text-[#0F766E]',
   },
-  handover: {
-    label: 'Dr. 1 Handover • Read-Only',
-    classes: 'bg-[#142D4E]/10 text-[#142D4E]',
+  COMPLETED: {
+    label: 'Completed',
+    classes: 'bg-emerald-50 text-emerald-700',
   },
 }
 
@@ -780,6 +865,7 @@ const DoctorPortal = () => {
     'opd' | 'patients' | 'clinic' | 'accounts' | 'subscription'
   >('opd')
   const [clinicalDrawerOpen, setClinicalDrawerOpen] = useState(false)
+  const [profileDrawerOpen, setProfileDrawerOpen] = useState(false)
 
   useEffect(() => {
     if (!clinicalDrawerOpen) return
@@ -829,10 +915,38 @@ const DoctorPortal = () => {
     setClinicalDrawerOpen(false)
   }
 
+  useEffect(() => {
+    const handleQuickRx = () => {
+      setWorkspaceTab('opd')
+      setTabState('rx-builder')
+      setClinicalDrawerOpen(true)
+      focusSmartRxMedicineInput()
+    }
+    window.addEventListener('gravix:quick-rx', handleQuickRx)
+    return () => window.removeEventListener('gravix:quick-rx', handleQuickRx)
+  }, [])
+
+  const signOutDoctor = async () => {
+    try {
+      await logoutUser()
+    } catch {
+      // Continue to login even if the backend session is already gone.
+    }
+    window.location.assign('/login')
+  }
+
+  const openQuickRx = () => {
+    setWorkspaceTab('opd')
+    setTabState('rx-builder')
+    setClinicalDrawerOpen(true)
+    focusSmartRxMedicineInput()
+  }
+
   const [showClinicQr, setShowClinicQr] = useState(false)
   const [directoryPatients, setDirectoryPatients] = useState<DirectoryPatient[]>([])
   const [directoryQuery, setDirectoryQuery] = useState('')
   const [selectedDirectoryId, setSelectedDirectoryId] = useState('')
+  const [mobilePatientExpandedId, setMobilePatientExpandedId] = useState('')
   const [directoryRecords, setDirectoryRecords] = useState<DirectoryRecords | null>(null)
   const [directoryLoading, setDirectoryLoading] = useState(false)
   const [directoryError, setDirectoryError] = useState('')
@@ -840,41 +954,42 @@ const DoctorPortal = () => {
   const [queue, setQueue] = useState<QueuePatient[]>([
     {
       id: 'q1',
-      tokenNumber: '',
+      tokenNumber: 'P-01',
       name: 'Aisha R.',
       age: 34,
       reason: 'Knee pain follow-up',
-      status: 'ai-ready',
+      status: 'WAITING',
       waitMin: 6,
     },
     {
       id: 'q2',
-      tokenNumber: '',
+      tokenNumber: 'P-02',
       name: 'Rahul T.',
       age: 41,
       reason: 'Post-op suture review',
-      status: 'new-patient',
+      status: 'WAITING',
       waitMin: 11,
     },
     {
       id: 'q3',
-      tokenNumber: '',
+      tokenNumber: 'P-03',
       name: 'Meera K.',
       age: 28,
       reason: 'Fracture cast review',
-      status: 'handover',
+      status: 'WAITING',
       waitMin: 18,
     },
     {
       id: 'q4',
-      tokenNumber: '',
+      tokenNumber: 'P-04',
       name: 'Vikram S.',
       age: 52,
       reason: 'Shoulder stiffness',
-      status: 'ai-ready',
+      status: 'WAITING',
       waitMin: 24,
     },
   ])
+  const [showCompleted, setShowCompleted] = useState(true)
   const [activePatient, setActivePatient] = useState<QueuePatient | null>(null)
   const [completedToday, setCompletedToday] = useState(9)
   const [qrWalkIns, setQrWalkIns] = useState(5)
@@ -948,6 +1063,7 @@ const DoctorPortal = () => {
   const [liveNotice, setLiveNotice] = useState('')
   const [verificationSubmitting, setVerificationSubmitting] = useState(false)
   const [subscription, setSubscription] = useState<DoctorSubscription | null>(null)
+  const [mobilePlanCycle, setMobilePlanCycle] = useState<BillingCycleKey>('MONTHLY')
   const [subscriptionCardCycles, setSubscriptionCardCycles] = useState<
     Record<SubscriptionTierKey, BillingCycleKey>
   >({
@@ -967,6 +1083,13 @@ const DoctorPortal = () => {
   const [workspaceDraft, setWorkspaceDraft] = useState<ClinicDraft | null>(null)
   const [workspaceNotice, setWorkspaceNotice] = useState<Notice | null>(null)
   const [workspaceSaving, setWorkspaceSaving] = useState(false)
+  const [staffInviteName, setStaffInviteName] = useState('')
+  const [staffInvitePhone, setStaffInvitePhone] = useState('')
+  const [staffInviteClosingTime, setStaffInviteClosingTime] = useState('21:00')
+  const [staffInvite, setStaffInvite] = useState<StaffInvitePayload | null>(null)
+  const [staffInviteSaving, setStaffInviteSaving] = useState(false)
+  const [revokingStaffId, setRevokingStaffId] = useState('')
+  const [deskTakeoverSaving, setDeskTakeoverSaving] = useState(false)
   const [dailyLedger, setDailyLedger] = useState<DailyLedger | null>(null)
   const [credentialAudit, setCredentialAudit] = useState<CredentialAudit | null>(null)
   const [credentialNotice, setCredentialNotice] = useState<Notice | null>(null)
@@ -1037,9 +1160,11 @@ const DoctorPortal = () => {
         theme_color: payload.theme_color,
         google_maps_url: payload.google_maps_url,
         clinic_upi_id: payload.clinic_upi_id,
+        clinic_closing_time: payload.clinic_closing_time || '21:00',
         is_active: payload.is_active,
         print_mode: payload.print_mode,
       })
+      setStaffInviteClosingTime(payload.clinic_closing_time || '21:00')
       setWorkspaceNotice(null)
       void loadWorkspaceAssets(payload)
     } catch (error) {
@@ -1258,6 +1383,10 @@ const DoctorPortal = () => {
       form.append('theme_color', workspaceDraft.theme_color)
       form.append('google_maps_url', workspaceDraft.google_maps_url)
       form.append('clinic_upi_id', workspaceDraft.clinic_upi_id)
+      form.append(
+        'clinic_closing_time',
+        workspaceDraft.clinic_closing_time || '21:00'
+      )
       form.append('is_active', workspaceDraft.is_active ? 'true' : 'false')
       form.append('print_mode', workspaceDraft.print_mode)
       if (signatureUpload) form.append('signature_file', signatureUpload)
@@ -1281,9 +1410,11 @@ const DoctorPortal = () => {
         theme_color: payload.theme_color,
         google_maps_url: payload.google_maps_url,
         clinic_upi_id: payload.clinic_upi_id,
+        clinic_closing_time: payload.clinic_closing_time || '21:00',
         is_active: payload.is_active,
         print_mode: payload.print_mode,
       })
+      setStaffInviteClosingTime(payload.clinic_closing_time || '21:00')
       setSignatureUpload(null)
       setStampUpload(null)
       void loadWorkspaceAssets(payload)
@@ -1301,6 +1432,148 @@ const DoctorPortal = () => {
       })
     } finally {
       setWorkspaceSaving(false)
+    }
+  }
+
+  const createStaffInvite = async () => {
+    if (staffInviteSaving) return
+    const name = staffInviteName.trim()
+    const phone = staffInvitePhone.replace(/\D/g, '')
+    if (!name) {
+      setWorkspaceNotice({
+        text: 'Enter the receptionist name before creating an invite.',
+        error: true,
+      })
+      return
+    }
+    if (!/^[6-9]\d{9}$/.test(phone)) {
+      setWorkspaceNotice({
+        text: 'Enter a valid 10-digit Indian mobile number.',
+        error: true,
+      })
+      return
+    }
+    if (!/^\d{2}:\d{2}$/.test(staffInviteClosingTime)) {
+      setWorkspaceNotice({
+        text: 'Choose the clinic closing time.',
+        error: true,
+      })
+      return
+    }
+    setStaffInviteSaving(true)
+    setWorkspaceNotice(null)
+    try {
+      const payload = await apiRequest<StaffInvitePayload>('/doctors/staff/invite/', {
+        method: 'POST',
+        role: 'DOCTOR',
+        body: {
+          staff_name: name,
+          staff_phone: phone,
+          clinic_closing_time: staffInviteClosingTime,
+        },
+      })
+      setStaffInvite(payload)
+      setStaffInviteName('')
+      setStaffInvitePhone('')
+      setWorkspace((current) =>
+        current
+          ? {
+              ...current,
+              clinic_closing_time: payload.clinic_closing_time,
+              clinic_closing_time_display: formatClinicClock(payload.clinic_closing_time),
+              staff: current.staff.map((member) => ({
+                ...member,
+                clinic_closing_time: payload.clinic_closing_time,
+                clinic_closing_time_display: formatClinicClock(payload.clinic_closing_time),
+              })),
+            }
+          : current
+      )
+      setWorkspaceDraft((current) =>
+        current
+          ? { ...current, clinic_closing_time: payload.clinic_closing_time }
+          : current
+      )
+      setWorkspaceNotice({
+        text: `Invite ${payload.invite_code} is ready for ${payload.staff_name}. Share it before the receptionist joins.`,
+        error: false,
+      })
+    } catch (error) {
+      setWorkspaceNotice({
+        text:
+          error instanceof ApiError
+            ? error.message
+            : 'Could not create the front-desk invite.',
+        error: true,
+      })
+    } finally {
+      setStaffInviteSaving(false)
+    }
+  }
+
+  const revokeClinicStaff = async (member: ClinicStaffMember) => {
+    if (revokingStaffId) return
+    setRevokingStaffId(member.id)
+    setWorkspaceNotice(null)
+    try {
+      const payload = await apiRequest<StaffRevokeResponse>(
+        `/doctors/staff/${member.id}/revoke/`,
+        {
+          method: 'POST',
+          role: 'DOCTOR',
+          body: {},
+        }
+      )
+      setWorkspace(payload.workspace)
+      setStaffInvite((current) =>
+        current && member.invite_code && current.invite_code === member.invite_code
+          ? null
+          : current
+      )
+      setWorkspaceNotice({
+        text: `${member.staff_name}'s front-desk access has been revoked.`,
+        error: false,
+      })
+    } catch (error) {
+      setWorkspaceNotice({
+        text:
+          error instanceof ApiError
+            ? error.message
+            : 'Could not revoke front-desk access.',
+        error: true,
+      })
+    } finally {
+      setRevokingStaffId('')
+    }
+  }
+
+  const updateDeskTakeover = async (takeOver: boolean) => {
+    if (deskTakeoverSaving) return
+    setDeskTakeoverSaving(true)
+    setWorkspaceNotice(null)
+    try {
+      const payload = await apiRequest<DeskTakeoverResponse>('/doctors/desk-takeover/', {
+        method: 'POST',
+        role: 'DOCTOR',
+        body: { desk_takeover_by_doctor: takeOver },
+      })
+      setWorkspace(payload.workspace)
+      setWorkspaceNotice({
+        text: takeOver
+          ? 'You have temporarily taken over the front desk. Payment controls are back with the doctor.'
+          : 'Desk access has been handed back to the front desk.',
+        error: false,
+      })
+    } catch (error) {
+      setWorkspaceNotice({
+        text:
+          error instanceof ApiError
+            ? error.message
+            : 'Could not update front-desk handover.',
+        error: true,
+      })
+    } finally {
+      setDeskTakeoverSaving(false)
     }
   }
 
@@ -1458,16 +1731,14 @@ const DoctorPortal = () => {
       setLiveConsentLocked(false)
       setQueue(
         slots
-          .filter(
-            (slot) => slot.queue_status !== 'COMPLETED' && slot.queue_status !== 'NO_SHOW'
-          )
+          .filter((slot) => slot.queue_status !== 'NO_SHOW')
           .map((slot) => ({
             id: slot.id,
             tokenNumber: slot.token_number,
             name: slot.patient_name,
             age: slot.patient_age ?? 0,
             reason: `${slot.booking_mode_label} • ${slot.queue_status_label}`,
-            status: liveQueueStatus(slot),
+            status: slot.queue_status as QueueStatus,
             consultationMode: slot.consultation_mode,
             waitMin: Math.max(
               0,
@@ -1579,6 +1850,16 @@ const DoctorPortal = () => {
     void loadDailyLedger()
     void loadRefundQueue()
     void loadCredentialAudit()
+    const refreshDoctorProfile = () => {
+      void loadClinicWorkspace()
+      void loadCredentialAudit()
+    }
+    window.addEventListener('gravix:doctor-workspace-updated', refreshDoctorProfile)
+    window.addEventListener('gravix:doctor-profile-updated', refreshDoctorProfile)
+    return () => {
+      window.removeEventListener('gravix:doctor-workspace-updated', refreshDoctorProfile)
+      window.removeEventListener('gravix:doctor-profile-updated', refreshDoctorProfile)
+    }
   }, [persona.email])
 
   useEffect(() => {
@@ -1746,6 +2027,18 @@ const DoctorPortal = () => {
 
   const confirmLivePayment = async (slot: ApiSlot) => {
     if (confirmingPaymentId) return
+    if (
+      workspace &&
+      workspace.active_staff_count >= 1 &&
+      !workspace.desk_takeover_by_doctor
+    ) {
+      setLiveNotice(
+        t(
+          'Front desk is handling payment collection. Take over the desk temporarily to confirm payments.'
+        )
+      )
+      return
+    }
     setConfirmingPaymentId(slot.id)
     setLiveNotice('')
     try {
@@ -1800,7 +2093,6 @@ const DoctorPortal = () => {
   const startConsult = async (patient: QueuePatient) => {
     const synced = await updateLiveSlot(patient, 'IN_CONSULT')
     if (!synced) return
-    setQueue((prev) => prev.filter((item) => item.id !== patient.id))
     setActivePatient(patient)
     setSeconds(0)
     setCallLive(false)
@@ -1817,9 +2109,7 @@ const DoctorPortal = () => {
   const markCompleted = async (patient: QueuePatient) => {
     const synced = await updateLiveSlot(patient, 'COMPLETED')
     if (!synced) return
-    setQueue((prev) => prev.filter((item) => item.id !== patient.id))
     setCompletedToday((value) => value + 1)
-    if (patient.status === 'new-patient') setQrWalkIns((value) => value + 1)
     addLog(`Queue entry marked completed for ${patient.name} without audio call`)
   }
 
@@ -1836,7 +2126,6 @@ const DoctorPortal = () => {
     setCallLive(false)
     setAudioConsults((value) => value + 1)
     setCompletedToday((value) => value + 1)
-    if (activePatient.status === 'new-patient') setQrWalkIns((value) => value + 1)
     addLog(`Audio consult ended with ${activePatient.name} after ${duration} (metadata only)`)
     setActivePatient(null)
     setSeconds(0)
@@ -1848,7 +2137,6 @@ const DoctorPortal = () => {
     if (!activePatient) return
     await updateLiveSlot(activePatient, 'COMPLETED')
     setCompletedToday((value) => value + 1)
-    if (activePatient.status === 'new-patient') setQrWalkIns((value) => value + 1)
     addLog(`Consult completed without audio call for ${activePatient.name}`)
     setActivePatient(null)
     setCallLive(false)
@@ -2253,11 +2541,15 @@ const DoctorPortal = () => {
         return
       } catch (error) {
         if (!(error instanceof ApiError && error.status === 0)) {
+          let message = 'Could not issue the live prescription.'
+          if (error instanceof ApiError) {
+            message = error.message
+            if (message.includes('<!DOCTYPE html>') || message.trim().startsWith('<')) {
+              message = 'Unable to issue prescription right now. Please try again.'
+            }
+          }
           setRxNotice({
-            text:
-              error instanceof ApiError
-                ? error.message
-                : 'Could not issue the live prescription.',
+            text: message,
             error: true,
           })
           return
@@ -2779,6 +3071,7 @@ const DoctorPortal = () => {
     report.ai_summary_translations?.[lang] || report.plain_language_summary || ''
 
   const handleDirectorySelect = (patientId: string) => {
+    if (patientId === selectedDirectoryId) return
     setSelectedDirectoryId(patientId)
     setDirectoryRecords(null)
   }
@@ -2791,6 +3084,44 @@ const DoctorPortal = () => {
     setLiveConsentLocked(false)
     setRxPatient(patient.name)
     setTab('rx-builder')
+    focusSmartRxMedicineInput()
+  }
+
+  const openSmartRxForPatient = (patient: QueuePatient) => {
+    setActivePatient(patient)
+    setRxPatient(patient.name)
+    setTab('rx-builder')
+    focusSmartRxMedicineInput()
+  }
+
+  const handleMobilePatientToggle = (patientId: string) => {
+    if (mobilePatientExpandedId === patientId) {
+      setMobilePatientExpandedId('')
+      return
+    }
+    setMobilePatientExpandedId(patientId)
+    handleDirectorySelect(patientId)
+  }
+
+  const shareOrCopy = async (title: string, text: string, url?: string) => {
+    const shareNavigator = navigator as Navigator & {
+      share?: (data: { title?: string; text?: string; url?: string }) => Promise<void>
+    }
+    try {
+      if (typeof shareNavigator.share === 'function') {
+        await shareNavigator.share(url ? { title, text, url } : { title, text })
+        return
+      }
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText([text, url].filter(Boolean).join(' '))
+        setToast('Link copied')
+        return
+      }
+      setToast('Could not share the link.')
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return
+      setToast('Could not share the link.')
+    }
   }
 
   const handleViewDirectoryReport = async (report: DirectoryReport) => {
@@ -2808,11 +3139,11 @@ const DoctorPortal = () => {
   }
 
   const todayPatients = completedToday + queue.length + (activePatient ? 1 : 0)
+  const mobileQueue = queue.filter((patient) => patient.status !== 'COMPLETED')
   const pendingAiReviews =
     liveReports.length > 0
       ? liveReports.filter((report) => !report.is_doctor_reviewed).length
-      : queue.filter((patient) => patient.status === 'ai-ready').length +
-        (activePatient?.status === 'ai-ready' ? 1 : 0)
+      : queue.length + (activePatient ? 1 : 0)
 
   const liveTimelineEntries: TimelineEntry[] = liveReports.map((report) => ({
     id: report.id,
@@ -2864,6 +3195,18 @@ const DoctorPortal = () => {
       : ''
   const googleMapsPreviewUrl = (workspaceDraft?.google_maps_url || '').trim()
   const canPreviewGoogleMaps = /^https?:\/\//i.test(googleMapsPreviewUrl)
+  const activeFrontDeskStaff =
+    (workspace?.staff ?? []).find((member) => member.is_active) ?? null
+  const activeFrontDeskCount =
+    workspace?.active_staff_count ??
+    (workspace?.staff ?? []).filter((member) => member.is_active).length
+  const frontDeskActive =
+    activeFrontDeskCount >= 1 && !workspace?.desk_takeover_by_doctor
+  const doctorDeskTakenOver =
+    activeFrontDeskCount >= 1 && Boolean(workspace?.desk_takeover_by_doctor)
+  const mobileStaffInvite = staffInvite?.is_active ? staffInvite : null
+  const mobileStaffCode =
+    mobileStaffInvite?.invite_code || activeFrontDeskStaff?.invite_code || 'GRX-XXXX'
 
   return (
     <PortalLayout
@@ -2871,6 +3214,15 @@ const DoctorPortal = () => {
       setActiveTab={selectWorkspaceTab}
       tabs={TABS}
       role="Doctor"
+      brand={
+        workspace
+          ? { name: workspace.clinic_name, themeColor: workspace.theme_color }
+          : {
+              name: doctorProfile.clinic.split('•')[0].trim() || doctorProfile.clinic,
+              themeColor: '#0F766E',
+            }
+      }
+      onMobileProfileClick={() => setProfileDrawerOpen(true)}
       profileSwitcher={
         <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-white p-1">
           {[PERSONAS.doctorPatil, PERSONAS.doctorKulkarni].map((option) => (
@@ -2893,6 +3245,7 @@ const DoctorPortal = () => {
         </div>
       }
     >
+      <div className="hidden md:block">
       {liveNotice && (
         <div
           role="status"
@@ -3744,7 +4097,21 @@ const DoctorPortal = () => {
                       clinic UPI payments.
                     </span>
                   </label>
-                  <label className="text-xs font-semibold uppercase tracking-wider text-slate-500 sm:col-span-2">
+                  <label className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    {t('Clinic closing time')}
+                    <input
+                      type="time"
+                      value={workspaceDraft.clinic_closing_time}
+                      onChange={(event) =>
+                        updateWorkspaceDraft({ clinic_closing_time: event.target.value })
+                      }
+                      className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-[#142D4E] outline-none focus:border-[#16A6A1]"
+                    />
+                    <span className="mt-1 block text-[11px] font-normal normal-case tracking-normal text-slate-400">
+                      {t('Used for the daily closing summary and receptionist handover.')}
+                    </span>
+                  </label>
+                  <label className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                     Print mode
                     <select
                       value={workspaceDraft.print_mode}
@@ -3843,36 +4210,199 @@ const DoctorPortal = () => {
                 </button>
               </div>
 
-              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
-                <h3 className="text-base font-bold text-[#142D4E]">Clinic Staff</h3>
-                <p className="mt-1 text-xs text-slate-500">
-                  Receptionists can manage only this clinic&apos;s live queue.
-                </p>
-                <ul className="mt-4 space-y-3">
-                  {(workspace?.staff ?? []).map((member) => (
-                    <li
-                      key={member.id}
-                      className="rounded-xl border border-slate-200 px-3 py-3 text-sm"
+              <div className="space-y-6">
+                <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
+                  <h3 className="text-base font-bold text-[#142D4E]">
+                    {t('Invite Front Desk Receptionist')}
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                    {t("Generate a one-time invite QR and code for your clinic's front desk. The receptionist can manage only this clinic's live queue.")}
+                  </p>
+                  <div className="mt-4 space-y-3">
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
+                      {t('Receptionist name')}
+                      <input
+                        type="text"
+                        value={staffInviteName}
+                        onChange={(event) => setStaffInviteName(event.target.value)}
+                        placeholder={t('e.g. Sneha Patil')}
+                        className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-[#142D4E] outline-none focus:border-[#16A6A1]"
+                      />
+                    </label>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
+                      {t('Receptionist mobile number')}
+                      <div className="mt-1 flex items-stretch overflow-hidden rounded-xl border border-slate-300 focus-within:border-[#16A6A1]">
+                        <span className="flex items-center border-r border-slate-200 bg-slate-50 px-3 text-sm font-semibold text-[#142D4E]">
+                          +91
+                        </span>
+                        <input
+                          type="tel"
+                          inputMode="numeric"
+                          maxLength={10}
+                          value={staffInvitePhone}
+                          onChange={(event) =>
+                            setStaffInvitePhone(
+                              event.target.value.replace(/\D/g, '').slice(0, 10)
+                            )
+                          }
+                          placeholder={t('10-digit mobile number')}
+                          className="w-full min-w-0 px-3 py-2 text-sm font-normal tracking-[0.12em] text-[#142D4E] outline-none"
+                        />
+                      </div>
+                    </label>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
+                      {t('Clinic closing time')}
+                      <input
+                        type="time"
+                        value={staffInviteClosingTime}
+                        onChange={(event) => setStaffInviteClosingTime(event.target.value)}
+                        className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-[#142D4E] outline-none focus:border-[#16A6A1]"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void createStaffInvite()}
+                      disabled={staffInviteSaving}
+                      className="w-full rounded-xl bg-[#16A6A1] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#128C88] disabled:cursor-not-allowed disabled:opacity-60"
                     >
-                      <p className="font-semibold text-[#142D4E]">{member.staff_name}</p>
-                      <p className="text-xs text-slate-500">{member.email}</p>
-                      <span
-                        className={`mt-2 inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                          member.is_active
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : 'bg-slate-100 text-slate-500'
-                        }`}
-                      >
-                        {member.is_active ? 'Active' : 'Inactive'}
-                      </span>
-                    </li>
-                  ))}
-                  {(workspace?.staff ?? []).length === 0 && (
-                    <li className="rounded-xl border border-dashed border-slate-300 px-3 py-6 text-center text-xs text-slate-500">
-                      No receptionist has been assigned to this clinic yet.
-                    </li>
+                      {staffInviteSaving
+                        ? t('Generating invite…')
+                        : t('Generate Invite QR & Code')}
+                    </button>
+                  </div>
+
+                  {staffInvite && staffInvite.is_active && (
+                    <div className="mt-5 rounded-2xl border border-[#16A6A1]/35 bg-[#16A6A1]/5 p-4">
+                      <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-start">
+                        <div className="shrink-0 rounded-xl border border-slate-200 bg-white p-2.5">
+                          <QRCodeSVG
+                            value={staffInvite.join_url}
+                            size={112}
+                            level="M"
+                            marginSize={2}
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1 text-center sm:text-left">
+                          <p className="text-[11px] font-semibold uppercase tracking-wider text-[#0F766E]">
+                            {t('Share this invite')}
+                          </p>
+                          <p className="mt-1 text-sm font-bold text-[#142D4E]">
+                            {staffInvite.staff_name}
+                          </p>
+                          <p className="text-xs text-slate-500">
+                            +91 {staffInvite.staff_phone}
+                          </p>
+                          <p className="mt-3 font-mono text-2xl font-black tracking-[0.16em] text-[#142D4E]">
+                            {staffInvite.invite_code}
+                          </p>
+                          <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
+                            {t('Receptionist can scan the QR or enter this code and their mobile number at')}{' '}
+                            <span className="font-semibold text-[#142D4E]">/login</span>.{' '}
+                            {t('Closing time')}: {staffInvite.clinic_closing_time_display}.
+                          </p>
+                        </div>
+                      </div>
+                      <label className="mt-4 block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                        {t('Invite join link')}
+                        <input
+                          type="text"
+                          readOnly
+                          value={staffInvite.join_url}
+                          onFocus={(event) => event.currentTarget.select()}
+                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-[11px] font-normal normal-case tracking-normal text-slate-600 outline-none focus:border-[#16A6A1]"
+                        />
+                      </label>
+                      <p className="mt-2 text-[11px] text-slate-500">
+                        {t('The invite code works once. Generate a new one if the receptionist needs to rejoin.')}
+                      </p>
+                    </div>
                   )}
-                </ul>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-base font-bold text-[#142D4E]">
+                      {t('Clinic Front Desk Staff')}
+                    </h3>
+                    <span
+                      className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                        frontDeskActive
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {frontDeskActive
+                        ? t('Handling live desk')
+                        : doctorDeskTakenOver
+                          ? t('Doctor took over desk')
+                          : t('No active front desk')}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {t("Receptionists can manage only this clinic's live queue.")}
+                  </p>
+                  <ul className="mt-4 space-y-3">
+                    {(workspace?.staff ?? []).map((member) => (
+                      <li
+                        key={member.id}
+                        className="rounded-xl border border-slate-200 px-3 py-3 text-sm"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[#142D4E]">{member.staff_name}</p>
+                            <p className="text-xs text-slate-500">
+                              {member.staff_phone ? `+91 ${member.staff_phone}` : member.email}
+                            </p>
+                          </div>
+                          <span
+                            className={`inline-flex shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                              member.is_active
+                                ? member.desk_takeover_by_doctor
+                                  ? 'bg-amber-50 text-amber-700'
+                                  : 'bg-emerald-50 text-emerald-700'
+                                : 'bg-slate-100 text-slate-500'
+                            }`}
+                          >
+                            {member.is_active
+                              ? member.desk_takeover_by_doctor
+                                ? t('Doctor took over')
+                                : t('Active')
+                              : t('Inactive')}
+                          </span>
+                        </div>
+                        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                          {member.invite_code && (
+                            <span className="font-mono font-semibold text-[#0F766E]">
+                              {member.invite_code}
+                            </span>
+                          )}
+                          {member.clinic_closing_time && (
+                            <span>
+                              {t('Closing time')}: {formatClinicClock(member.clinic_closing_time)}
+                            </span>
+                          )}
+                        </div>
+                        {member.is_active && (
+                          <button
+                            type="button"
+                            onClick={() => void revokeClinicStaff(member)}
+                            disabled={revokingStaffId === member.id}
+                            className="mt-3 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {revokingStaffId === member.id
+                              ? t('Revoking…')
+                              : t('Revoke Access')}
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                    {(workspace?.staff ?? []).length === 0 && (
+                      <li className="rounded-xl border border-dashed border-slate-300 px-3 py-6 text-center text-xs text-slate-500">
+                        {t('No receptionist has been assigned to this clinic yet.')}
+                      </li>
+                    )}
+                  </ul>
+                </div>
               </div>
             </div>
           ) : (
@@ -3887,16 +4417,69 @@ const DoctorPortal = () => {
       {workspaceTab === 'opd' && (
         <section className="space-y-6">
           <div>
-            <h2 className="text-2xl font-bold text-[#142D4E]">{t("Today's Queue")}</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-2xl font-bold text-[#142D4E]">{t("Today's Queue")}</h2>
+              <button
+                type="button"
+                onClick={() => setShowCompleted((value) => !value)}
+                className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:border-[#16A6A1] hover:text-[#16A6A1]"
+              >
+                {showCompleted ? 'Hide Completed' : 'Show Completed'}
+              </button>
+            </div>
             <p className="text-sm text-slate-500">
               
               {t("Patients appear in arrival order. Start a consult or mark the visit completed.")}
             </p>
           </div>
 
-
-
-
+          {activeFrontDeskCount >= 1 && workspace && (
+            <div
+              className={`rounded-2xl border px-4 py-3 ${
+                frontDeskActive
+                  ? 'border-amber-300 bg-amber-50 text-amber-900'
+                  : 'border-[#16A6A1]/35 bg-[#16A6A1]/5 text-[#142D4E]'
+              }`}
+            >
+              {frontDeskActive ? (
+                <button
+                  type="button"
+                  onClick={() => void updateDeskTakeover(true)}
+                  disabled={deskTakeoverSaving}
+                  className="w-full text-left text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {deskTakeoverSaving
+                    ? t('Taking over the front desk…')
+                    : t(
+                        'Front Desk Handed Over to {name} (Code {code}) • Take Over Desk Temporarily',
+                        {
+                          name: activeFrontDeskStaff?.staff_name || t('Front Desk'),
+                          code: activeFrontDeskStaff?.invite_code || 'GRX-XXXX',
+                        }
+                      )}
+                </button>
+              ) : (
+                <div className="flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="text-sm font-semibold">
+                      {t('You have taken over the desk temporarily.')}
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      {t('Front desk cannot collect payments until you hand it back.')}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void updateDeskTakeover(false)}
+                    disabled={deskTakeoverSaving}
+                    className="shrink-0 rounded-lg border border-[#16A6A1] bg-white px-3 py-1.5 text-xs font-bold text-[#0F766E] transition-colors hover:bg-[#16A6A1]/10 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {deskTakeoverSaving ? t('Handing back…') : t('Hand Back to Front Desk')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {advisedTests.length > 0 && (
             <div className="rounded-2xl border border-[#16A6A1]/40 bg-white p-6 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
@@ -3962,7 +4545,7 @@ const DoctorPortal = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {queue.map((patient) => {
+                    {queue.filter((patient) => showCompleted || patient.status !== 'COMPLETED').map((patient) => {
                       const liveSlot = liveSlots.find((item) => item.id === patient.id)
                       const paymentFinal = liveSlot
                         ? ['PAID', 'SETTLED', 'REFUNDED'].includes(liveSlot.payment_status)
@@ -4032,7 +4615,7 @@ const DoctorPortal = () => {
                                     {t('Awaiting patient UTR')}
                                   </p>
                                 )}
-                              {liveSlot && canConfirmPayment && (
+                              {liveSlot && canConfirmPayment && !frontDeskActive && (
                                 <button
                                   type="button"
                                   onClick={() => void confirmLivePayment(liveSlot)}
@@ -4045,6 +4628,11 @@ const DoctorPortal = () => {
                                       ? t('Confirm UPI Payment')
                                       : t('Confirm Payment')}
                                 </button>
+                              )}
+                              {liveSlot && canConfirmPayment && frontDeskActive && (
+                                <p className="mt-1 text-[11px] font-semibold text-[#0F766E]">
+                                  {t('Front desk is handling this payment.')}
+                                </p>
                               )}
                             </div>
                           ) : (
@@ -4080,8 +4668,10 @@ const DoctorPortal = () => {
         </section>
       )}
 
+      </div>
+
       {workspaceTab === 'opd' && clinicalDrawerOpen && (
-        <div className="fixed inset-0 z-40">
+        <div className="fixed inset-0 z-[70]">
           <button type="button" aria-label={t('Close')} className="absolute inset-0 bg-slate-900/40" onClick={() => setClinicalDrawerOpen(false)} />
           <aside className="absolute inset-y-0 right-0 z-50 flex w-full max-w-2xl flex-col overflow-y-auto border-l border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
             <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white/95 px-5 py-4 backdrop-blur dark:border-slate-700 dark:bg-slate-900/95">
@@ -4259,18 +4849,6 @@ const DoctorPortal = () => {
                             <li>
                               <span className="font-semibold text-[#142D4E]">{t("Waiting:")}</span>{' '}
                               {activePatient.waitMin}  {t("min in queue")}
-                            </li>
-                            <li>
-                              <span className="font-semibold text-[#142D4E]">{t("AI review:")}</span>{' '}
-                              {activePatient.status === 'ai-ready'
-                                ? t("Summary ready for review")
-                                : t("No uploaded report yet")}
-                            </li>
-                            <li>
-                              <span className="font-semibold text-[#142D4E]">{t("Handover:")}</span>{' '}
-                              {activePatient.status === 'handover'
-                                ? t("Dr. 1 • read-only attribution applied")
-                                : t("None")}
                             </li>
                           </ul>
                           <p className="mt-4 rounded-xl bg-[#F3F6FA] p-3 text-xs text-slate-500">
@@ -4760,6 +5338,7 @@ const DoctorPortal = () => {
                             </span>
                             <div className="relative min-w-[240px] flex-1">
                               <input
+                                id={index === 0 ? 'smart-rx-medicine-input' : undefined}
                                 value={line.medicine}
                                 onChange={(event) =>
                                   updateRxMedicineText(line.id, event.target.value)
@@ -5328,6 +5907,7 @@ const DoctorPortal = () => {
         </div>
       )}
 
+      <div className="hidden md:block">
       {workspaceTab === 'subscription' && (
         <section className="space-y-6">
           <div>
@@ -5983,6 +6563,908 @@ const DoctorPortal = () => {
           </div>
         </section>
       )}
+
+      </div>
+
+      <div className="space-y-5 pb-4 md:hidden">
+        {workspaceTab === 'opd' && (
+          <section className="space-y-4">
+            <div className="flex items-end justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#0F766E]">
+                  {t("Today's OPD")}
+                </p>
+                <h1 className="mt-1 text-2xl font-black tracking-tight text-[#142D4E]">
+                  {t('OPD Queue')}
+                </h1>
+              </div>
+              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-800">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                {mobileQueue.length} {t('Active queue')}
+              </span>
+            </div>
+
+            {mobileQueue.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-5 py-10 text-center">
+                <p className="text-sm font-bold text-[#142D4E]">
+                  {t('The queue is clear')}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {t('New QR walk-ins and bookings will appear here automatically.')}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {mobileQueue.map((patient) => {
+                  const liveSlot = liveSlots.find((item) => item.id === patient.id)
+                  const isTele = patient.consultationMode === 'TELE_CONSULT'
+                  const statusMeta = STATUS_META[patient.status]
+                  return (
+                    <article
+                      key={patient.id}
+                      className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_4px_16px_rgba(20,45,78,0.05)]"
+                    >
+                      <div className="flex items-start gap-3">
+                        <span className="flex h-11 min-w-[3rem] shrink-0 items-center justify-center rounded-xl bg-[#0F766E]/10 px-2 font-mono text-[13px] font-black text-[#0F766E]">
+                          {patient.tokenNumber || '—'}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="truncate text-[15px] font-extrabold text-[#142D4E]">
+                                {patient.name}
+                              </p>
+                              <p className="mt-0.5 truncate text-[11px] text-slate-500">
+                                {patient.age > 0
+                                  ? t('{age} years', { age: patient.age })
+                                  : t('Live API patient')}
+                                {' · '}
+                                {patient.waitMin} {t('min')}
+                              </p>
+                            </div>
+                            <span
+                              className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold ${statusMeta.classes}`}
+                            >
+                              {t(statusMeta.label as TranslationKey)}
+                            </span>
+                          </div>
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                isTele
+                                  ? 'bg-indigo-50 text-indigo-700'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {isTele ? t('Tele-Consult') : t('In-Clinic')}
+                            </span>
+                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                              {liveSlot
+                                ? `${liveSlot.payment_mode_label || liveSlot.payment_mode} · ${
+                                    liveSlot.payment_status_label || liveSlot.payment_status
+                                  }`
+                                : `${t('Cash')} · ${t('Paid')}`}
+                            </span>
+                          </div>
+                          <p className="mt-2 truncate text-xs text-slate-600">
+                            {t(patient.reason as TranslationKey)}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openSmartRxForPatient(patient)}
+                        className="mt-3 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F766E] px-4 text-xs font-bold text-white transition-colors hover:bg-[#115E59]"
+                      >
+                        <PenLine size={15} />
+                        {t('Write Smart Rx')}
+                      </button>
+                    </article>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {workspaceTab === 'patients' && (
+          <section className="space-y-4">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#0F766E]">
+                {t('Patient Directory')}
+              </p>
+              <h1 className="mt-1 text-2xl font-black tracking-tight text-[#142D4E]">
+                {t('Patients')}
+              </h1>
+              <p className="mt-1 text-xs text-slate-500">
+                {t('Patients linked by visits, prescriptions, or consent')}
+              </p>
+            </div>
+
+            <div className="relative">
+              <Search
+                size={17}
+                className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="search"
+                value={directoryQuery}
+                onChange={(event) => {
+                  setDirectoryQuery(event.target.value)
+                  setMobilePatientExpandedId('')
+                }}
+                placeholder={t('Search by name or phone...')}
+                aria-label={t('Search by name or phone...')}
+                className="min-h-[46px] w-full rounded-2xl border border-slate-200 bg-white py-2.5 pl-10 pr-4 text-sm text-slate-800 shadow-sm outline-none transition focus:border-[#0F766E]"
+              />
+            </div>
+
+            {directoryError && (
+              <p className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {directoryError}
+              </p>
+            )}
+
+            {directoryLoading && directoryPatients.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-white px-4 py-10 text-center text-xs text-slate-400">
+                {t('Loading patients...')}
+              </div>
+            ) : directoryPatients.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-xs text-slate-500">
+                {t('No patients found')}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {directoryPatients.map((patient) => {
+                  const expanded = mobilePatientExpandedId === patient.id
+                  const records =
+                    expanded && directoryRecords?.patient.id === patient.id
+                      ? directoryRecords
+                      : null
+                  return (
+                    <article
+                      key={patient.id}
+                      className={`overflow-hidden rounded-2xl border bg-white shadow-sm transition ${
+                        expanded ? 'border-[#0F766E]/40' : 'border-slate-200'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleMobilePatientToggle(patient.id)}
+                        aria-expanded={expanded}
+                        className="flex w-full items-start gap-3 p-4 text-left"
+                      >
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0F766E]/10 text-xs font-extrabold text-[#0F766E]">
+                          {patientInitials(patient.name)}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-start justify-between gap-2">
+                            <span className="truncate text-sm font-extrabold text-[#142D4E]">
+                              {patient.name}
+                            </span>
+                            <ChevronDown
+                              size={17}
+                              className={`shrink-0 text-slate-400 transition-transform ${
+                                expanded ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </span>
+                          <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
+                            <span className="inline-flex items-center gap-1">
+                              <Phone size={11} />
+                              {patient.phone || '—'}
+                            </span>
+                            <span>
+                              {patient.age
+                                ? t('{age} years', { age: patient.age })
+                                : patient.gender || '—'}
+                              {patient.age && patient.gender ? ` · ${patient.gender}` : ''}
+                            </span>
+                          </span>
+                          <span className="mt-2 flex flex-wrap gap-1.5">
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                              {patient.total_visits} {t('Visits')}
+                            </span>
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                              {t('Last visit')}: {formatDirectoryDate(patient.last_visit)}
+                            </span>
+                            {patient.allergies ? (
+                              <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
+                                {t('Allergies')}: {patient.allergies}
+                              </span>
+                            ) : null}
+                          </span>
+                        </span>
+                      </button>
+
+                      {expanded && (
+                        <div className="border-t border-slate-100 bg-slate-50 px-4 pb-4 pt-3">
+                          {directoryLoading && !records ? (
+                            <p className="py-5 text-center text-xs text-slate-400">
+                              {t('Loading patient records...')}
+                            </p>
+                          ) : !records ? (
+                            <p className="py-5 text-center text-xs text-slate-400">
+                              {t('Select a patient to view records')}
+                            </p>
+                          ) : (
+                            <div className="space-y-4">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#0F766E]">
+                                    {t('Clinical Records')}
+                                  </p>
+                                  <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                                    {t('Blood Group')}: {records.patient.blood_group || '—'} ·{' '}
+                                    {t('Allergies')}:{' '}
+                                    {records.patient.allergies || t('None recorded')}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handlePrescribeNow(records.patient)}
+                                  className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] px-3.5 text-[11px] font-bold text-white transition-colors hover:bg-[#115E59]"
+                                >
+                                  <PenLine size={14} />
+                                  {t('Prescribe Now')}
+                                </button>
+                              </div>
+
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <ClipboardList size={14} className="text-[#0F766E]" />
+                                  <h4 className="text-[10px] font-bold uppercase tracking-wider text-[#0F766E]">
+                                    {t('Past Prescriptions')} ({records.prescriptions.length})
+                                  </h4>
+                                </div>
+                                {records.prescriptions.length === 0 ? (
+                                  <p className="mt-2 rounded-xl border border-dashed border-slate-200 bg-white px-3 py-4 text-center text-[11px] text-slate-400">
+                                    {t('No past prescriptions yet.')}
+                                  </p>
+                                ) : (
+                                  <div className="mt-2 space-y-2">
+                                    {records.prescriptions.map((prescription) => (
+                                      <div
+                                        key={prescription.id}
+                                        className="rounded-xl border border-slate-200 bg-white p-3"
+                                      >
+                                        <div className="flex items-start justify-between gap-2">
+                                          <div className="min-w-0">
+                                            <p className="truncate font-mono text-[11px] font-bold text-[#142D4E]">
+                                              {prescription.rx_code}
+                                            </p>
+                                            <p className="mt-0.5 text-[10px] text-slate-500">
+                                              {formatDirectoryDate(prescription.issued_at)}
+                                              {prescription.medical_system
+                                                ? ` · ${prescription.medical_system}`
+                                                : ''}
+                                            </p>
+                                          </div>
+                                          <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                                            {t('Verified')}
+                                          </span>
+                                        </div>
+                                        {prescription.medicines.length > 0 && (
+                                          <div className="mt-2 flex flex-wrap gap-1.5">
+                                            {prescription.medicines
+                                              .slice(0, 3)
+                                              .map((medicine, index) => (
+                                                <span
+                                                  key={`${prescription.id}-${index}`}
+                                                  className="rounded-lg bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-700"
+                                                >
+                                                  {medicine.medicine}
+                                                  {medicine.dosage
+                                                    ? ` · ${medicine.dosage}`
+                                                    : ''}
+                                                </span>
+                                              ))}
+                                            {prescription.medicines.length > 3 && (
+                                              <span className="rounded-lg bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-500">
+                                                +{prescription.medicines.length - 3}
+                                              </span>
+                                            )}
+                                          </div>
+                                        )}
+                                        {prescription.symptoms.length > 0 && (
+                                          <p className="mt-2 text-[11px] text-slate-500">
+                                            {t('Symptoms')}: {prescription.symptoms.join(', ')}
+                                          </p>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <FlaskConical size={14} className="text-[#0F766E]" />
+                                  <h4 className="text-[10px] font-bold uppercase tracking-wider text-[#0F766E]">
+                                    {t('Shared Lab Reports + AI Summary')} (
+                                    {records.reports.length})
+                                  </h4>
+                                </div>
+                                {records.reports.length === 0 ? (
+                                  <p className="mt-2 rounded-xl border border-dashed border-slate-200 bg-white px-3 py-4 text-center text-[11px] text-slate-400">
+                                    {t('No shared lab reports yet.')}
+                                  </p>
+                                ) : (
+                                  <div className="mt-2 space-y-2">
+                                    {records.reports.map((report) => (
+                                      <div
+                                        key={report.id}
+                                        className="rounded-xl border border-slate-200 bg-white p-3"
+                                      >
+                                        <div className="flex items-start justify-between gap-2">
+                                          <div className="min-w-0">
+                                            <p className="truncate text-xs font-bold text-[#142D4E]">
+                                              {report.title}
+                                            </p>
+                                            <p className="mt-0.5 text-[10px] text-slate-500">
+                                              {report.report_type_display || report.report_type}
+                                              {' · '}
+                                              {formatDirectoryDate(report.uploaded_at)}
+                                            </p>
+                                          </div>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              void handleViewDirectoryReport(report)
+                                            }
+                                            className="min-h-[36px] shrink-0 rounded-lg border border-[#0F766E]/30 bg-white px-2.5 text-[10px] font-bold text-[#0F766E]"
+                                          >
+                                            {t('View Report')}
+                                          </button>
+                                        </div>
+                                        {localizedReportSummary(report) && (
+                                          <div className="mt-2 rounded-lg bg-[#0F766E]/5 p-2.5">
+                                            <p className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#0F766E]">
+                                              <Sparkles size={11} />
+                                              {t('Plain-Language AI Summary')}
+                                            </p>
+                                            <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                                              {localizedReportSummary(report)}
+                                            </p>
+                                          </div>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </article>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {workspaceTab === 'clinic' && (
+          <section className="space-y-4">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#0F766E]">
+                {t('Clinic & Hospital')}
+              </p>
+              <h1 className="mt-1 text-2xl font-black tracking-tight text-[#142D4E]">
+                {t('Clinic QR')}
+              </h1>
+              <p className="mt-1 text-xs text-slate-500">
+                {t('Printable and shareable QR access for your clinic')}
+              </p>
+            </div>
+
+            {workspace && workspaceDraft ? (
+              <>
+                <TableQrStandee
+                  title={workspace.clinic_name}
+                  kicker={t('Verified Clinic')}
+                  specialty={workspace.doctor.specialty || t('Specialty')}
+                  subtitle={workspace.tagline}
+                  doctorName={workspace.doctor.full_name}
+                  showVerifiedBadge
+                  address={[workspace.address, workspace.city].filter(Boolean).join(', ')}
+                  url={`${window.location.origin}/c/${workspace.slug}`}
+                  cta={t('Scan to View Specialty, Live OPD Token & Book Appointment')}
+                  filename={`gravix-clinic-qr-${workspace.slug}.png`}
+                  printTitle={`${workspace.clinic_name} - Table QR`}
+                  accentColor={workspace.theme_color}
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    void shareOrCopy(
+                      workspace.clinic_name,
+                      t('Scan to View Specialty, Live OPD Token & Book Appointment'),
+                      `${window.location.origin}/c/${workspace.slug}`
+                    )
+                  }
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border border-[#0F766E]/30 bg-white px-4 text-xs font-bold text-[#0F766E] shadow-sm transition-colors hover:bg-[#0F766E]/5"
+                >
+                  <Share2 size={16} />
+                  {t('Share Clinic QR Link')}
+                </button>
+
+                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-800">
+                      <IndianRupee size={17} />
+                    </span>
+                    <div>
+                      <h2 className="text-sm font-extrabold text-[#142D4E]">
+                        {t('Direct Clinic UPI (0% Commission)')}
+                      </h2>
+                      <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                        {t(
+                          'Patients pay directly to your clinic UPI QR. GRAVIX charges 0% commission on clinic UPI payments.'
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-3 space-y-3">
+                    <label className="block">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        {t('Clinic UPI ID')}
+                      </span>
+                      <input
+                        type="text"
+                        value={workspaceDraft.clinic_upi_id}
+                        onChange={(event) =>
+                          updateWorkspaceDraft({ clinic_upi_id: event.target.value })
+                        }
+                        placeholder="clinic@upi"
+                        className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-[#142D4E] outline-none transition focus:border-[#0F766E] focus:bg-white"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        <Clock3 size={12} />
+                        {t('Clinic Closing Time')}
+                      </span>
+                      <input
+                        type="time"
+                        value={workspaceDraft.clinic_closing_time || '21:00'}
+                        onChange={(event) =>
+                          updateWorkspaceDraft({ clinic_closing_time: event.target.value })
+                        }
+                        className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-[#142D4E] outline-none transition focus:border-[#0F766E] focus:bg-white"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void saveClinicWorkspace()}
+                      disabled={workspaceSaving}
+                      className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#0F766E] px-4 text-xs font-bold text-white transition-colors hover:bg-[#115E59] disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {workspaceSaving ? t('Saving...') : t('Save Clinic Settings')}
+                    </button>
+                    {workspaceNotice && (
+                      <p
+                        role={workspaceNotice.error ? 'alert' : 'status'}
+                        className={`rounded-xl border px-3 py-2 text-[11px] font-semibold ${
+                          workspaceNotice.error
+                            ? 'border-red-200 bg-red-50 text-red-700'
+                            : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        }`}
+                      >
+                        {workspaceNotice.text}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-extrabold text-[#142D4E]">
+                        {t('30-Sec Receptionist Staff Invite')}
+                      </h2>
+                      <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                        {t('Receptionists can manage only this clinic\'s live queue.')}
+                      </p>
+                    </div>
+                    <span className="shrink-0 rounded-lg bg-[#0F766E]/10 px-2.5 py-1.5 font-mono text-[11px] font-black tracking-[0.08em] text-[#0F766E]">
+                      {mobileStaffCode}
+                    </span>
+                  </div>
+
+                  <div className="mt-3 space-y-2.5">
+                    <label className="block">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        {t('Receptionist name')}
+                      </span>
+                      <input
+                        type="text"
+                        value={staffInviteName}
+                        onChange={(event) => setStaffInviteName(event.target.value)}
+                        placeholder={t('Receptionist name')}
+                        className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-[#142D4E] outline-none transition focus:border-[#0F766E] focus:bg-white"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        {t('Receptionist mobile number')}
+                      </span>
+                      <div className="mt-1 flex min-h-[44px] overflow-hidden rounded-xl border border-slate-200 bg-slate-50 transition focus-within:border-[#0F766E] focus-within:bg-white">
+                        <span className="flex items-center border-r border-slate-200 px-3 text-xs font-bold text-slate-500">
+                          +91
+                        </span>
+                        <input
+                          type="tel"
+                          inputMode="numeric"
+                          maxLength={10}
+                          value={staffInvitePhone}
+                          onChange={(event) =>
+                            setStaffInvitePhone(
+                              event.target.value.replace(/\D/g, '').slice(0, 10)
+                            )
+                          }
+                          placeholder={t('10-digit mobile number')}
+                          className="min-w-0 flex-1 bg-transparent px-3 text-sm tracking-[0.08em] text-[#142D4E] outline-none"
+                        />
+                      </div>
+                    </label>
+                    <label className="block">
+                      <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        <Clock3 size={12} />
+                        {t('Clinic Closing Time')}
+                      </span>
+                      <input
+                        type="time"
+                        value={staffInviteClosingTime}
+                        onChange={(event) => setStaffInviteClosingTime(event.target.value)}
+                        className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-[#142D4E] outline-none transition focus:border-[#0F766E] focus:bg-white"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void createStaffInvite()}
+                      disabled={staffInviteSaving}
+                      className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#142D4E] px-4 text-xs font-bold text-white transition-colors hover:bg-[#0B1F38] disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {staffInviteSaving
+                        ? t('Generating invite…')
+                        : t('Generate Invite QR & Code')}
+                    </button>
+                  </div>
+
+                  {mobileStaffInvite && (
+                    <div className="mt-4 rounded-2xl border border-[#0F766E]/25 bg-[#0F766E]/5 p-3">
+                      <div className="flex flex-col items-center gap-3 text-center sm:flex-row sm:items-start sm:text-left">
+                        <div className="shrink-0 rounded-xl border border-slate-200 bg-white p-2">
+                          <QRCodeSVG
+                            value={mobileStaffInvite.join_url}
+                            size={104}
+                            level="M"
+                            marginSize={2}
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-[#0F766E]">
+                            {t('Share this invite')}
+                          </p>
+                          <p className="mt-1 break-words text-sm font-bold text-[#142D4E]">
+                            {mobileStaffInvite.staff_name}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            +91 {mobileStaffInvite.staff_phone}
+                          </p>
+                          <p className="mt-2 font-mono text-xl font-black tracking-[0.1em] text-[#142D4E]">
+                            {mobileStaffInvite.invite_code}
+                          </p>
+                          <p className="mt-1 text-[10px] text-slate-500">
+                            {t('Closing time')}:{' '}
+                            {mobileStaffInvite.clinic_closing_time_display}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void shareOrCopy(
+                            mobileStaffInvite.clinic_name,
+                            `${t('Clinic Invite Code')}: ${mobileStaffInvite.invite_code}`,
+                            mobileStaffInvite.join_url
+                          )
+                        }
+                        className="mt-3 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F766E] px-4 text-xs font-bold text-white transition-colors hover:bg-[#115E59]"
+                      >
+                        <Share2 size={15} />
+                        {t('Share Invite')}
+                      </button>
+                    </div>
+                  )}
+
+                  {activeFrontDeskStaff && !mobileStaffInvite && (
+                    <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-[#142D4E]">
+                          {activeFrontDeskStaff.staff_name}
+                        </p>
+                        <p className="text-[10px] text-slate-500">
+                          +91 {activeFrontDeskStaff.staff_phone} ·{' '}
+                          {t('Closing time')}:{' '}
+                          {activeFrontDeskStaff.clinic_closing_time_display}
+                        </p>
+                      </div>
+                      <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                        {t('Active')}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="rounded-2xl border border-slate-200 bg-white px-4 py-10 text-center text-xs text-slate-500">
+                {t('Loading clinic workspace...')}
+              </div>
+            )}
+          </section>
+        )}
+
+        {workspaceTab === 'subscription' && (
+          <section className="space-y-4">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#0F766E]">
+                {t('Subscription & Plans')}
+              </p>
+              <h1 className="mt-1 text-2xl font-black tracking-tight text-[#142D4E]">
+                {t('Plans')}
+              </h1>
+              <p className="mt-1 text-xs text-slate-500">
+                {t('30-Day Free Trial included on every plan')}
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-gradient-to-br from-[#0F766E] to-[#115E59] p-4 text-white shadow-lg">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-teal-100">
+                    {t('Current Plan')}
+                  </p>
+                  <p className="mt-1 text-base font-extrabold">
+                    {subscription && subscription.subscription_tier !== 'TRIAL'
+                      ? t(
+                          SUBSCRIPTION_PLANS.find(
+                            (item) => item.tier === subscription.subscription_tier
+                          )?.name ?? 'Clinic Pro'
+                        )
+                      : t('30-Day Free Trial')}
+                  </p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-teal-50">
+                    {subscription?.subscription_tier === 'TRIAL'
+                      ? t('Trial ends in {days} days', {
+                          days: subscription.trial_days_remaining,
+                        })
+                      : subscription?.subscription_expires_at
+                        ? t('Active until {date}', {
+                            date: formatSubscriptionDate(
+                              subscription.subscription_expires_at
+                            ),
+                          })
+                        : t('30-Day Free Trial included on every plan')}
+                  </p>
+                </div>
+                <span className="shrink-0 rounded-full bg-white/15 px-2.5 py-1 text-[10px] font-bold">
+                  {subscription?.subscription_tier === 'TRIAL' || !subscription
+                    ? t('30-Day Free Trial')
+                    : t('Active')}
+                </span>
+              </div>
+            </div>
+
+            <div
+              className="grid grid-cols-3 gap-1 rounded-2xl bg-slate-100 p-1"
+              role="tablist"
+              aria-label={t('Billing cycle')}
+            >
+              {SUBSCRIPTION_CYCLES.map((option) => {
+                const selected = mobilePlanCycle === option.key
+                return (
+                  <button
+                    key={option.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => setMobilePlanCycle(option.key)}
+                    className={`min-h-[40px] rounded-xl px-2 text-[11px] font-bold transition ${
+                      selected
+                        ? 'bg-white text-[#0F766E] shadow-sm'
+                        : 'text-slate-500 hover:text-slate-700'
+                    }`}
+                  >
+                    {t(option.label)}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="space-y-3">
+              {SUBSCRIPTION_PLANS.map((plan) => {
+                const active = subscription?.subscription_tier === plan.tier
+                const selectedOption = SUBSCRIPTION_CYCLES.find(
+                  (option) => option.key === mobilePlanCycle
+                )
+                return (
+                  <article
+                    key={plan.tier}
+                    className={`rounded-2xl border p-4 shadow-sm ${
+                      plan.popular
+                        ? 'border-[#0F766E] bg-[#0F766E]/5'
+                        : 'border-slate-200 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h2 className="text-base font-extrabold text-[#142D4E]">
+                          {t(plan.name)}
+                        </h2>
+                        <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                          {t(plan.description)}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 flex-col items-end gap-1">
+                        {plan.popular && (
+                          <span className="rounded-full bg-[#0F766E] px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.08em] text-white">
+                            {t('Most Popular')}
+                          </span>
+                        )}
+                        {active && (
+                          <span className="rounded-full border border-[#0F766E]/30 bg-white px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.08em] text-[#0F766E]">
+                            {t('Current Plan')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-3 flex items-end gap-1">
+                      <span className="text-3xl font-black tracking-tight text-[#142D4E]">
+                        ₹{plan.prices[mobilePlanCycle]}
+                      </span>
+                      <span className="pb-1 text-[11px] font-semibold text-slate-500">
+                        {t(selectedOption?.suffix ?? '/mo')}
+                      </span>
+                    </div>
+
+                    <ul className="mt-3 space-y-1.5">
+                      {plan.features.map((feature) => (
+                        <li
+                          key={feature}
+                          className="flex items-start gap-2 text-[11px] leading-relaxed text-slate-600"
+                        >
+                          <Check
+                            size={13}
+                            className="mt-0.5 shrink-0 text-[#0F766E]"
+                            strokeWidth={3}
+                          />
+                          <span>{t(feature)}</span>
+                        </li>
+                      ))}
+                    </ul>
+
+                    <div className="mt-4 grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openSubscriptionModal(plan.tier, mobilePlanCycle)
+                        }
+                        className={`inline-flex min-h-[42px] items-center justify-center rounded-xl px-3 text-[11px] font-bold transition-colors ${
+                          plan.popular
+                            ? 'bg-[#0F766E] text-white hover:bg-[#115E59]'
+                            : 'bg-[#142D4E] text-white hover:bg-[#0B1F38]'
+                        }`}
+                      >
+                        {t('Subscribe — ₹{price} ({duration})', {
+                          price: plan.prices[mobilePlanCycle],
+                          duration: t(selectedOption?.label ?? 'Monthly'),
+                        })}
+                      </button>
+                      <Link
+                        to={`/doctor-signup?trial=1&plan=${plan.tier}`}
+                        className="inline-flex min-h-[42px] items-center justify-center rounded-xl border border-slate-300 bg-white px-3 text-center text-[11px] font-bold leading-tight text-[#142D4E] transition-colors hover:border-[#142D4E]"
+                      >
+                        {t('Start 30-Day Free Trial')}
+                      </Link>
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+
+            <p className="text-center text-[11px] text-slate-500">
+              {t('No hidden fees. Cancel anytime.')}
+            </p>
+          </section>
+        )}
+      </div>
+
+      <nav
+        aria-label={t('Mobile portal tabs')}
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+      >
+        <div className="mx-auto grid max-w-md grid-cols-5 items-end px-2 pb-1.5 pt-1.5">
+          <button
+            type="button"
+            onClick={() => selectWorkspaceTab('opd')}
+            aria-current={workspaceTab === 'opd' ? 'page' : undefined}
+            className={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-semibold transition-colors ${
+              workspaceTab === 'opd' ? 'bg-[#0F766E]/10 text-[#0F766E]' : 'text-slate-500'
+            }`}
+          >
+            <ClipboardList size={19} aria-hidden="true" />
+            <span className="w-full truncate text-center">{t('OPD Queue')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => selectWorkspaceTab('patients')}
+            aria-current={workspaceTab === 'patients' ? 'page' : undefined}
+            className={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-semibold transition-colors ${
+              workspaceTab === 'patients' ? 'bg-[#0F766E]/10 text-[#0F766E]' : 'text-slate-500'
+            }`}
+          >
+            <Users size={19} aria-hidden="true" />
+            <span className="w-full truncate text-center">{t('Patients')}</span>
+          </button>
+          <div className="flex flex-col items-center">
+            <button
+              type="button"
+              onClick={openQuickRx}
+              aria-label={t('Quick Rx')}
+              className="-mt-5 inline-flex h-14 w-14 items-center justify-center rounded-full bg-[#0F766E] text-white shadow-[0_10px_24px_rgba(15,118,110,0.35)] ring-4 ring-white transition-colors hover:bg-[#115E59]"
+            >
+              <PenLine size={23} aria-hidden="true" />
+            </button>
+            <span className="mt-0.5 text-[10px] font-bold text-[#0F766E]">{t('Quick Rx')}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => selectWorkspaceTab('clinic')}
+            aria-current={workspaceTab === 'clinic' ? 'page' : undefined}
+            className={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-semibold transition-colors ${
+              workspaceTab === 'clinic' ? 'bg-[#0F766E]/10 text-[#0F766E]' : 'text-slate-500'
+            }`}
+          >
+            <QrCode size={19} aria-hidden="true" />
+            <span className="w-full truncate text-center">{t('Clinic QR')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => selectWorkspaceTab('subscription')}
+            aria-current={workspaceTab === 'subscription' ? 'page' : undefined}
+            className={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-semibold transition-colors ${
+              workspaceTab === 'subscription'
+                ? 'bg-[#0F766E]/10 text-[#0F766E]'
+                : 'text-slate-500'
+            }`}
+          >
+            <IndianRupee size={19} aria-hidden="true" />
+            <span className="w-full truncate text-center">{t('Plans')}</span>
+          </button>
+        </div>
+      </nav>
+
+      <DoctorProfileDrawer
+        open={profileDrawerOpen}
+        onClose={() => setProfileDrawerOpen(false)}
+        displayName={workspace?.doctor.full_name || doctorProfile.name}
+        email={persona.email}
+        clinicName={workspace?.clinic_name || doctorProfile.clinic}
+        clinicSlug={workspace?.slug}
+        verificationStatus={
+          workspace?.doctor.verification_status || doctorProfile.verificationStatus || null
+        }
+        fallbackProfile={{
+          qualification: workspace?.doctor.qualification,
+          councilRegNo: workspace?.doctor.council_reg_no,
+          specialty: workspace?.doctor.specialty || doctorProfile.specialty,
+        }}
+        onSignOut={() => void signOutDoctor()}
+      />
 
       {showClinicQr && (
         <div

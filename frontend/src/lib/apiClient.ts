@@ -607,6 +607,25 @@ export async function demoLogin(email: string): Promise<CurrentUser> {
   return user
 }
 
+export async function joinClinicStaff(payload: {
+  invite_code: string
+  phone: string
+  password: string
+}): Promise<CurrentUser> {
+  const user = await apiRequest<CurrentUser>('/doctors/staff/join/', {
+    method: 'POST',
+    role: 'RECEPTIONIST',
+    body: payload,
+  })
+  persistDemoRole('RECEPTIONIST')
+  setActivePersona({
+    role: 'RECEPTIONIST',
+    email: user.email,
+    label: `${user.staff_name || user.display_name || 'Clinic Staff'} (Receptionist)`,
+  })
+  return user
+}
+
 export const getActivePatientId = (): string | null => activePatientId
 
 export const setActivePatientId = (value: string | null): void => {

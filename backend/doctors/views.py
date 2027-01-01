@@ -4,18 +4,21 @@ import math
 import mimetypes
 import os
 import re
+import secrets
 import urllib.error
 import urllib.request
-from datetime import timedelta
+from datetime import time as datetime_time, timedelta
 from difflib import SequenceMatcher
-from urllib.parse import parse_qs, quote_plus, unquote, unquote_plus, urlencode, urlparse
+from urllib.parse import parse_qs, quote, quote_plus, unquote, unquote_plus, urlencode, urlparse
 from uuid import UUID
 
+from django.conf import settings
 from django.core.cache import cache
+from django.core.exceptions import ObjectDoesNotExist
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.db.models import Q, Sum
-from django.http import FileResponse
+from django.http import FileResponse, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -25,7 +28,15 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from consultations.models import ConsultationSlot, DigitalPrescription
+from accounts.models import PlatformUser
+from accounts.notifications import create_notification
+from accounts.services import normalize_indian_mobile
+from consultations.models import (
+    PAID_PAYMENT_STATUSES,
+    ConsultationSlot,
+    DigitalPrescription,
+)
+from GravixHealth.jwt_utils import generate_jwt_token
 from GravixHealth.permissions import (
     HasActivePatientConsent,
     IsDoctorActor,
@@ -49,12 +60,17 @@ from .models import (
     HospitalAssociateMembership,
     HospitalOrganization,
     PublicClinicDirectory,
+    StaffInvite,
 )
 from .serializers import (
     ClinicPublicSerializer,
+    ClinicStaffSerializer,
     ClinicWorkspaceSerializer,
     ClinicWorkspaceUpdateSerializer,
+    DeskTakeoverSerializer,
     DoctorProfileSerializer,
+    DoctorProfileUpdateSerializer,
+    DoctorSelfProfileSerializer,
     DoctorSubscriptionActivateSerializer,
     DoctorSubscriptionPlanSerializer,
     DoctorSubscriptionSerializer,
@@ -63,6 +79,9 @@ from .serializers import (
     HospitalMembershipSerializer,
     HospitalOrganizationSerializer,
     HospitalPublicSerializer,
+    QualificationUpgradeSerializer,
+    StaffInviteCreateSerializer,
+    StaffJoinSerializer,
 )
 from .services import REQUIRED_VERIFICATION_STATUS, get_doctor, list_doctors
 from .subscriptions import (
@@ -3309,6 +3328,155 @@ def _doctor_workspace(doctor):
     return workspace
 
 
+STAFF_EMAIL_DOMAIN = 'staff.gravix.local'
+
+
+def _staff_platform_email(phone):
+    return f'staff.{phone}@{STAFF_EMAIL_DOMAIN}'
+
+
+def _generate_invite_code():
+    for _ in range(100):
+        code = f'GRX-{secrets.randbelow(10000):04d}'
+        if (
+            not StaffInvite.objects.filter(invite_code=code).exists()
+            and not ClinicStaff.objects.filter(invite_code=code).exists()
+        ):
+            return code
+    raise RuntimeError('Unable to allocate a unique clinic invite code')
+
+
+def _closing_time_value(value):
+    return value or datetime_time(21, 0)
+
+
+def _closing_time_label(value):
+    if not value:
+        return ''
+    return value.strftime('%I:%M %p').lstrip('0')
+
+
+def _formatted_closing_time(value):
+    return value.strftime('%H:%M') if value else ''
+
+
+def _doctor_phone(doctor):
+    normalized = normalize_indian_mobile(doctor.phone_number)
+    if normalized:
+        return normalized
+    linked_user = (
+        PlatformUser.objects.filter(role='DOCTOR', linked_doctor=doctor)
+        .exclude(phone_number__isnull=True)
+        .exclude(phone_number='')
+        .order_by('created_at')
+        .first()
+    )
+    if linked_user is not None:
+        return normalize_indian_mobile(linked_user.phone_number) or ''
+    return ''
+
+
+def _closing_summary_payload(workspace, staff=None):
+    doctor = workspace.doctor
+    today = timezone.localdate()
+    slots = ConsultationSlot.objects.filter(
+        doctor=doctor,
+        slot_time__date=today,
+    )
+    paid_slots = slots.filter(payment_status__in=PAID_PAYMENT_STATUSES)
+    cash_collected = (
+        paid_slots.filter(payment_mode=ConsultationSlot.PaymentMode.CASH)
+        .aggregate(total=Sum('fee_amount'))
+        .get('total')
+        or 0
+    )
+    upi_collected = (
+        paid_slots.filter(payment_mode=ConsultationSlot.PaymentMode.UPI)
+        .aggregate(total=Sum('fee_amount'))
+        .get('total')
+        or 0
+    )
+    collector_names = []
+    for raw_name in paid_slots.order_by('paid_at', 'created_at').values_list(
+        'collected_by',
+        flat=True,
+    ):
+        name = (raw_name or '').strip()
+        if name and name not in collector_names:
+            collector_names.append(name)
+    if not collector_names:
+        if staff is not None:
+            collector_names.append(staff.staff_name)
+        else:
+            active_staff = (
+                ClinicStaff.objects.filter(
+                    clinic_workspace=workspace,
+                    is_active=True,
+                )
+                .order_by('created_at')
+                .first()
+            )
+            if active_staff is not None:
+                collector_names.append(active_staff.staff_name)
+
+    total_opd = slots.count()
+    completed_count = slots.filter(
+        queue_status=ConsultationSlot.QueueStatus.COMPLETED,
+    ).count()
+    cash_total = int(cash_collected)
+    upi_total = int(upi_collected)
+    grand_total = cash_total + upi_total
+    date_label = today.isoformat()
+    collected_by = ', '.join(collector_names)
+    closing_time = _formatted_closing_time(workspace.clinic_closing_time)
+    closing_time_display = _closing_time_label(workspace.clinic_closing_time)
+    summary_lines = [
+        f'{workspace.clinic_name} - Daily Closing Summary',
+        f'Date: {date_label}',
+        f'Total OPD: {total_opd} | Completed: {completed_count}',
+        (
+            f'Online UPI: Rs {upi_total} | Cash Collected: Rs {cash_total} | '
+            f'Grand Total: Rs {grand_total}'
+        ),
+        f'Collected By: {collected_by or "Not recorded"}',
+        f'Clinic Closing Time: {closing_time_display}',
+    ]
+    summary_text = '\n'.join(summary_lines)
+    phone = _doctor_phone(doctor)
+    encoded_summary = quote(summary_text, safe='')
+    whatsapp_url = (
+        f'https://wa.me/91{phone}?text={encoded_summary}' if phone else ''
+    )
+    sms_url = f'sms:+91{phone}?body={encoded_summary}' if phone else ''
+    return {
+        'clinic_name': workspace.clinic_name,
+        'clinic_slug': workspace.slug,
+        'doctor_name': doctor.full_name,
+        'doctor_phone': f'+91{phone}' if phone else '',
+        'date': date_label,
+        'total_opd': total_opd,
+        'completed_count': completed_count,
+        'paid_count': paid_slots.count(),
+        'online_upi_total': upi_total,
+        'cash_collected_total': cash_total,
+        'grand_total': grand_total,
+        'collected_by_staff_name': collected_by,
+        'clinic_closing_time': closing_time,
+        'clinic_closing_time_display': closing_time_display,
+        'summary_text': summary_text,
+        'whatsapp_url': whatsapp_url,
+        'sms_url': sms_url,
+    }
+
+
+def _fresh_workspace(workspace_id):
+    return (
+        ClinicWorkspace.objects.select_related('doctor')
+        .prefetch_related('staff__user')
+        .get(pk=workspace_id)
+    )
+
+
 class ClinicPublicView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
@@ -3352,6 +3520,11 @@ class MyClinicWorkspaceView(APIView):
         serializer.is_valid(raise_exception=True)
         serializer.save()
         workspace.refresh_from_db()
+        if 'clinic_closing_time' in serializer.validated_data:
+            ClinicStaff.objects.filter(
+                clinic_workspace=workspace,
+                is_active=True,
+            ).update(clinic_closing_time=workspace.clinic_closing_time)
         record_audit_log(
             request.demo_actor.get('email') or workspace.doctor.email,
             'DOCTOR',
@@ -3406,6 +3579,506 @@ class ClinicAssetView(APIView):
             asset.open('rb'),
             content_type=mime_type or 'application/octet-stream',
         )
+
+
+def _invite_payload(invite):
+    join_path = (
+        f'/login?role=RECEPTIONIST&code={quote(invite.invite_code, safe="")}'
+    )
+    frontend_url = getattr(
+        settings,
+        'FRONTEND_URL',
+        'http://localhost:5173',
+    ).rstrip('/')
+    return {
+        'id': invite.id,
+        'invite_code': invite.invite_code,
+        'staff_name': invite.staff_name,
+        'staff_phone': invite.staff_phone,
+        'clinic_name': invite.clinic_workspace.clinic_name,
+        'clinic_slug': invite.clinic_workspace.slug,
+        'clinic_closing_time': _formatted_closing_time(
+            invite.clinic_closing_time
+        ),
+        'clinic_closing_time_display': _closing_time_label(
+            invite.clinic_closing_time
+        ),
+        'join_path': join_path,
+        'join_url': f'{frontend_url}{join_path}',
+        'is_active': invite.is_active,
+        'created_at': invite.created_at.isoformat(),
+    }
+
+
+class StaffInviteCreateView(APIView):
+    permission_classes = [IsDoctorActor]
+
+    @transaction.atomic
+    def post(self, request):
+        doctor = _verified_doctor(request)
+        workspace = _doctor_workspace(doctor)
+        serializer = StaffInviteCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        staff_name = data['staff_name']
+        staff_phone = data['staff_phone']
+        closing_time = _closing_time_value(
+            data.get('clinic_closing_time') or workspace.clinic_closing_time
+        )
+
+        already_active = (
+            ClinicStaff.objects.filter(
+                Q(staff_phone=staff_phone) | Q(user__phone_number=staff_phone),
+                is_active=True,
+            ).exists()
+        )
+        if already_active:
+            return Response(
+                {
+                    'detail': (
+                        'This mobile number already has active front-desk '
+                        'access. Revoke it before inviting again.'
+                    ),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        StaffInvite.objects.filter(
+            clinic_workspace=workspace,
+            staff_phone=staff_phone,
+            is_active=True,
+            staff__isnull=True,
+        ).update(is_active=False)
+        workspace.clinic_closing_time = closing_time
+        workspace.save(update_fields=['clinic_closing_time', 'updated_at'])
+        ClinicStaff.objects.filter(
+            clinic_workspace=workspace,
+            is_active=True,
+        ).update(clinic_closing_time=closing_time)
+
+        invite = StaffInvite.objects.create(
+            clinic_workspace=workspace,
+            doctor=doctor,
+            invite_code=_generate_invite_code(),
+            staff_name=staff_name,
+            staff_phone=staff_phone,
+            clinic_closing_time=closing_time,
+        )
+        record_audit_log(
+            request.demo_actor.get('email') or doctor.email,
+            'DOCTOR',
+            'CLINIC_STAFF_INVITE_CREATED',
+            'StaffInvite',
+            {
+                'invite_id': invite.id,
+                'invite_code': invite.invite_code,
+                'staff_name': invite.staff_name,
+                'staff_phone': invite.staff_phone,
+                'clinic_id': str(workspace.id),
+                'clinic_closing_time': _formatted_closing_time(closing_time),
+            },
+        )
+        return Response(
+            _invite_payload(invite),
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class StaffJoinView(APIView):
+    permission_classes = [AllowAny]
+
+    @transaction.atomic
+    def post(self, request):
+        serializer = StaffJoinSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        invite_code = data['invite_code']
+        phone = data['phone']
+        password = data['password']
+
+        invite = (
+            StaffInvite.objects.select_related(
+                'clinic_workspace',
+                'clinic_workspace__doctor',
+                'staff',
+            )
+            .filter(invite_code=invite_code, is_active=True)
+            .first()
+        )
+        if (
+            invite is None
+            or not invite.clinic_workspace.is_active
+            or not invite.doctor.is_active
+        ):
+            return Response(
+                {'detail': 'Invalid or expired clinic invite code.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        derived_email = _staff_platform_email(phone)
+        phone_user = PlatformUser.objects.filter(phone_number=phone).first()
+        email_user = (
+            PlatformUser.objects.filter(email__iexact=derived_email).first()
+        )
+        if (
+            phone_user is not None
+            and email_user is not None
+            and phone_user.pk != email_user.pk
+        ):
+            return Response(
+                {'detail': 'This mobile number is already registered.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        user = phone_user or email_user
+        existing_staff = None
+        created_user = False
+
+        if user is not None:
+            if user.role != PlatformUser.Role.RECEPTIONIST:
+                return Response(
+                    {
+                        'detail': (
+                            'This mobile number is already registered with '
+                            'another account.'
+                        ),
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not user.check_password(password):
+                return Response(
+                    {'detail': 'Invalid mobile number or password.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            existing_staff = (
+                ClinicStaff.objects.select_related('clinic_workspace')
+                .filter(user=user)
+                .first()
+            )
+            if (
+                existing_staff is not None
+                and existing_staff.clinic_workspace_id
+                != invite.clinic_workspace_id
+            ):
+                return Response(
+                    {
+                        'detail': (
+                            'This mobile number is already linked to another '
+                            'clinic.'
+                        ),
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if invite.staff_id and (
+                existing_staff is None or invite.staff_id != existing_staff.pk
+            ):
+                return Response(
+                    {
+                        'detail': (
+                            'This invite code is assigned to a different '
+                            'staff member.'
+                        ),
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            user.is_active = True
+            if not user.phone_number:
+                user.phone_number = phone
+            user.save(update_fields=['is_active', 'phone_number'])
+        else:
+            if invite.staff_id is not None:
+                return Response(
+                    {'detail': 'This invite code has already been used.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            user = PlatformUser(
+                email=derived_email,
+                phone_number=phone,
+                role=PlatformUser.Role.RECEPTIONIST,
+                is_active=True,
+            )
+            user.set_password(password)
+            user.save()
+            created_user = True
+
+        if existing_staff is None:
+            existing_staff = (
+                ClinicStaff.objects.select_related('clinic_workspace')
+                .filter(user=user)
+                .first()
+            )
+        if existing_staff is not None:
+            staff = existing_staff
+            staff.clinic_workspace = invite.clinic_workspace
+            staff.staff_name = invite.staff_name
+            staff.staff_phone = phone
+            staff.invite_code = invite.invite_code
+            staff.clinic_closing_time = invite.clinic_closing_time
+            staff.desk_takeover_by_doctor = False
+            staff.is_active = True
+            staff.save(
+                update_fields=[
+                    'clinic_workspace',
+                    'staff_name',
+                    'staff_phone',
+                    'invite_code',
+                    'clinic_closing_time',
+                    'desk_takeover_by_doctor',
+                    'is_active',
+                ]
+            )
+        else:
+            staff = ClinicStaff.objects.create(
+                user=user,
+                clinic_workspace=invite.clinic_workspace,
+                staff_name=invite.staff_name,
+                staff_phone=phone,
+                invite_code=invite.invite_code,
+                clinic_closing_time=invite.clinic_closing_time,
+                desk_takeover_by_doctor=False,
+                is_active=True,
+            )
+
+        StaffInvite.objects.filter(staff=staff).exclude(pk=invite.pk).update(
+            staff=None
+        )
+        invite.staff = staff
+        invite.redeemed_at = timezone.now()
+        invite.save(update_fields=['staff', 'redeemed_at', 'updated_at'])
+
+        workspace = invite.clinic_workspace
+        if workspace.clinic_closing_time != invite.clinic_closing_time:
+            workspace.clinic_closing_time = invite.clinic_closing_time
+            workspace.save(
+                update_fields=['clinic_closing_time', 'updated_at']
+            )
+
+        record_audit_log(
+            user.email,
+            'RECEPTIONIST',
+            'CLINIC_STAFF_JOINED',
+            'ClinicStaff',
+            {
+                'staff_id': staff.id,
+                'clinic_id': str(workspace.id),
+                'invite_code': invite.invite_code,
+                'staff_phone': phone,
+                'created_user': created_user,
+            },
+        )
+
+        from accounts.views import _session_payload, _set_jwt_cookie
+
+        fresh_user = (
+            PlatformUser.objects.select_related(
+                'clinic_staff__clinic_workspace'
+            ).get(pk=user.pk)
+        )
+        token = generate_jwt_token(
+            fresh_user.id,
+            fresh_user.email,
+            fresh_user.role,
+        )
+        response = Response(
+            _session_payload(fresh_user),
+            status=(
+                status.HTTP_201_CREATED
+                if created_user
+                else status.HTTP_200_OK
+            ),
+        )
+        _set_jwt_cookie(response, token)
+        return response
+
+
+class StaffRevokeView(APIView):
+    permission_classes = [IsDoctorActor]
+
+    @transaction.atomic
+    def post(self, request, staff_id):
+        doctor = _verified_doctor(request)
+        workspace = _doctor_workspace(doctor)
+        staff = (
+            ClinicStaff.objects.select_related('user')
+            .filter(pk=staff_id, clinic_workspace=workspace)
+            .first()
+        )
+        if staff is None:
+            return Response(
+                {'detail': 'Front-desk staff member not found.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        staff.is_active = False
+        staff.desk_takeover_by_doctor = False
+        staff.save(
+            update_fields=['is_active', 'desk_takeover_by_doctor']
+        )
+        user = staff.user
+        if user.is_active:
+            user.is_active = False
+            user.save(update_fields=['is_active'])
+        StaffInvite.objects.filter(
+            Q(clinic_workspace=workspace, invite_code=staff.invite_code)
+            | Q(staff=staff)
+        ).update(is_active=False)
+
+        record_audit_log(
+            request.demo_actor.get('email') or doctor.email,
+            'DOCTOR',
+            'CLINIC_STAFF_REVOKED',
+            'ClinicStaff',
+            {
+                'staff_id': staff.id,
+                'staff_name': staff.staff_name,
+                'staff_email': staff.user.email,
+                'clinic_id': str(workspace.id),
+            },
+        )
+        refreshed = _fresh_workspace(workspace.id)
+        return Response(
+            {
+                'detail': 'Front-desk access revoked.',
+                'staff_id': staff.id,
+                'is_active': False,
+                'active_staff_count': refreshed.staff.filter(
+                    is_active=True
+                ).count(),
+                'desk_takeover_by_doctor': (
+                    ClinicWorkspaceSerializer(refreshed)
+                    .data['desk_takeover_by_doctor']
+                ),
+                'staff': ClinicStaffSerializer(staff).data,
+                'workspace': ClinicWorkspaceSerializer(refreshed).data,
+            }
+        )
+
+
+class DeskTakeoverView(APIView):
+    permission_classes = [IsDoctorActor]
+
+    @transaction.atomic
+    def post(self, request):
+        doctor = _verified_doctor(request)
+        workspace = _doctor_workspace(doctor)
+        serializer = DeskTakeoverSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        active_staff = list(
+            ClinicStaff.objects.filter(
+                clinic_workspace=workspace,
+                is_active=True,
+            ).order_by('created_at')
+        )
+        if not active_staff:
+            return Response(
+                {
+                    'detail': (
+                        'No active receptionist is linked to hand over the '
+                        'desk.'
+                    ),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        requested = serializer.validated_data.get(
+            'desk_takeover_by_doctor'
+        )
+        if requested is None:
+            currently_taken_over = all(
+                member.desk_takeover_by_doctor
+                for member in active_staff
+            )
+            target = not currently_taken_over
+        else:
+            target = bool(requested)
+        ClinicStaff.objects.filter(
+            clinic_workspace=workspace,
+            is_active=True,
+        ).update(desk_takeover_by_doctor=target)
+
+        record_audit_log(
+            request.demo_actor.get('email') or doctor.email,
+            'DOCTOR',
+            'DESK_TAKEOVER_TOGGLED',
+            'ClinicWorkspace',
+            {
+                'clinic_id': str(workspace.id),
+                'desk_takeover_by_doctor': target,
+                'active_staff_count': len(active_staff),
+            },
+        )
+        refreshed = _fresh_workspace(workspace.id)
+        return Response(
+            {
+                'desk_takeover_by_doctor': target,
+                'active_staff_count': len(active_staff),
+                'staff_name': active_staff[0].staff_name,
+                'invite_code': active_staff[0].invite_code or '',
+                'workspace': ClinicWorkspaceSerializer(refreshed).data,
+            }
+        )
+
+
+class DailyClosingSummaryView(APIView):
+    def _resolve(self, request):
+        role = request.demo_actor.get('role')
+        if role == 'DOCTOR':
+            doctor = _verified_doctor(request)
+            workspace = _doctor_workspace(doctor)
+            return workspace, None
+        if role == 'RECEPTIONIST':
+            staff = _active_staff(request)
+            return staff.clinic_workspace, staff
+        raise PermissionDenied(
+            'Daily closing summary is available to clinic staff only'
+        )
+
+    def get(self, request):
+        workspace, staff = self._resolve(request)
+        return Response(
+            _closing_summary_payload(workspace, staff=staff)
+        )
+
+    @transaction.atomic
+    def post(self, request):
+        workspace, staff = self._resolve(request)
+        payload = _closing_summary_payload(workspace, staff=staff)
+        notification = None
+        if request.demo_actor.get('role') == 'RECEPTIONIST':
+            doctor = workspace.doctor
+            notification = create_notification(
+                role='DOCTOR',
+                event_type='DAILY_CLOSING_SUMMARY',
+                params={
+                    'clinic_name': workspace.clinic_name,
+                    'doctor_name': doctor.full_name,
+                    'amount': payload['grand_total'],
+                    'case_id': payload['date'],
+                },
+                recipient_email=doctor.email,
+                recipient_profile_id=doctor.id,
+                clinic_slug=workspace.slug,
+                target_tab='accounts',
+            )
+            record_audit_log(
+                request.demo_actor.get('email') or staff.user.email,
+                'RECEPTIONIST',
+                'DAILY_CLOSING_SUMMARY_SENT',
+                'ClinicWorkspace',
+                {
+                    'clinic_id': str(workspace.id),
+                    'doctor_id': str(doctor.id),
+                    'date': payload['date'],
+                    'grand_total': payload['grand_total'],
+                    'notification_id': str(notification.id),
+                    'staff_id': staff.id,
+                },
+            )
+        result = dict(payload)
+        result['notification_sent'] = notification is not None
+        result['notification_id'] = (
+            str(notification.id) if notification else ''
+        )
+        return Response(result)
 
 
 def _hospital_for_md(request, hospital_id):
@@ -3965,6 +4638,10 @@ def _certificate_audit_payload(doctor):
         'DOCTOR_CERTIFICATE_PURGED',
         'DOCTOR_CERTIFICATE_VIEWED',
         'DOCTOR_CREDENTIAL_REVIEWED',
+        'DOCTOR_QUALIFICATION_UPGRADE_REQUESTED',
+        'DOCTOR_QUALIFICATION_UPGRADE_APPROVED',
+        'DOCTOR_QUALIFICATION_UPGRADE_REJECTED',
+        'DOCTOR_QUALIFICATION_DOC_VIEWED',
     ]
     audit_trail = []
     for event in AuditLog.objects.filter(
@@ -4145,6 +4822,163 @@ class DoctorCredentialAuditView(APIView):
     def get(self, request):
         doctor = _current_doctor(request)
         return Response(_certificate_audit_payload(doctor))
+
+
+class DoctorSelfProfileView(APIView):
+    permission_classes = [IsDoctorActor]
+
+    def get(self, request):
+        doctor = _current_doctor(request)
+        return Response(DoctorSelfProfileSerializer(doctor).data)
+
+    @transaction.atomic
+    def patch(self, request):
+        return self._update(request, partial=True)
+
+    @transaction.atomic
+    def put(self, request):
+        return self._update(request, partial=False)
+
+    def _update(self, request, *, partial):
+        doctor = _current_doctor(request)
+        serializer = DoctorProfileUpdateSerializer(
+            doctor,
+            data=request.data,
+            partial=partial,
+        )
+        serializer.is_valid(raise_exception=True)
+        doctor = serializer.save()
+        record_audit_log(
+            request.demo_actor.get('email') or doctor.email,
+            'DOCTOR',
+            'DOCTOR_PROFILE_UPDATED',
+            'DoctorProfile',
+            {
+                'doctor_id': str(doctor.id),
+                'fields': sorted(str(key) for key in serializer.validated_data),
+                'live_opd_status': doctor.live_opd_status,
+            },
+        )
+        doctor.refresh_from_db()
+        return Response(DoctorSelfProfileSerializer(doctor).data)
+
+
+class DoctorAvatarView(APIView):
+    permission_classes = [IsDoctorActor]
+
+    def get(self, request):
+        doctor = _current_doctor(request)
+        if not doctor.avatar:
+            return Response(
+                {'detail': 'Profile photo not uploaded'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        content_type = (
+            mimetypes.guess_type(doctor.avatar.name)[0]
+            or 'application/octet-stream'
+        )
+        return FileResponse(
+            doctor.avatar.open('rb'),
+            content_type=content_type,
+        )
+
+
+class DoctorQualificationUpgradeView(APIView):
+    permission_classes = [IsDoctorActor]
+
+    @transaction.atomic
+    def post(self, request):
+        doctor = _current_doctor(request)
+        serializer = QualificationUpgradeSerializer(
+            data=request.data,
+            context={'doctor': doctor},
+        )
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        processed = data['certificate_file']
+        if doctor.pending_qualification_doc:
+            try:
+                doctor.pending_qualification_doc.delete(save=False)
+            except OSError:
+                pass
+        doctor.pending_qualification = data['new_qualification']
+        doctor.pending_council_reg_number = data['new_council_reg']
+        doctor.pending_qualification_doc.save(
+            processed.stored_name,
+            ContentFile(processed.content),
+            save=False,
+        )
+        doctor.save(
+            update_fields=[
+                'pending_qualification',
+                'pending_council_reg_number',
+                'pending_qualification_doc',
+            ]
+        )
+        record_audit_log(
+            request.demo_actor.get('email') or doctor.email,
+            'DOCTOR',
+            'DOCTOR_QUALIFICATION_UPGRADE_REQUESTED',
+            'DoctorProfile',
+            {
+                'doctor_id': str(doctor.id),
+                'pending_qualification': doctor.pending_qualification,
+                'pending_council_reg_number': doctor.pending_council_reg_number,
+                'certificate_sha256': processed.sha256,
+                'mime_type': processed.mime_type,
+                'file_size_bytes': processed.size,
+            },
+        )
+        payload = DoctorSelfProfileSerializer(doctor).data
+        payload['detail'] = (
+            'Qualification upgrade request submitted for Super Admin review.'
+        )
+        return Response(payload, status=status.HTTP_200_OK)
+
+
+class DoctorQualificationDocView(APIView):
+    permission_classes = [IsDoctorActor]
+
+    def get(self, request):
+        doctor = _current_doctor(request)
+        if not doctor.pending_qualification_doc:
+            return Response(
+                {'detail': 'Qualification upgrade document is not available'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        content_type = (
+            mimetypes.guess_type(doctor.pending_qualification_doc.name)[0]
+            or 'application/octet-stream'
+        )
+        with doctor.pending_qualification_doc.open('rb') as handle:
+            content = handle.read()
+        return HttpResponse(content, content_type=content_type)
+
+
+class DoctorAdminQualificationDocView(APIView):
+    permission_classes = [IsSuperAdminActor]
+
+    def get(self, request, doctor_id):
+        doctor = get_object_or_404(DoctorProfile, pk=doctor_id)
+        if not doctor.pending_qualification_doc:
+            return Response(
+                {'detail': 'Qualification upgrade document is not available'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        record_audit_log(
+            request.demo_actor.get('email') or 'super-admin',
+            'SUPER_ADMIN',
+            'DOCTOR_QUALIFICATION_DOC_VIEWED',
+            'DoctorProfile',
+            {'doctor_id': str(doctor.id)},
+        )
+        content_type = (
+            mimetypes.guess_type(doctor.pending_qualification_doc.name)[0]
+            or 'application/octet-stream'
+        )
+        with doctor.pending_qualification_doc.open('rb') as handle:
+            content = handle.read()
+        return HttpResponse(content, content_type=content_type)
 
 
 class DoctorCertificateFileView(APIView):

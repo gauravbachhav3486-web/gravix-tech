@@ -23,6 +23,8 @@ export type NotificationEventType =
   | 'UPI_PAYMENT_RECEIVED'
   | 'CERT_PENDING_REVIEW'
   | 'GRIEVANCE_UPDATED'
+  | 'CONSULTATION_COMPLETED'
+  | 'DAILY_CLOSING_SUMMARY'
 
 export type NotificationParamKey =
   | 'doctor_name'
@@ -61,6 +63,8 @@ export const NOTIFICATION_TITLE_KEYS: Record<NotificationEventType, TranslationK
   UPI_PAYMENT_RECEIVED: 'notification.UPI_PAYMENT_RECEIVED.title',
   CERT_PENDING_REVIEW: 'notification.CERT_PENDING_REVIEW.title',
   GRIEVANCE_UPDATED: 'notification.GRIEVANCE_UPDATED.title',
+  CONSULTATION_COMPLETED: 'notification.CONSULTATION_COMPLETED.title',
+  DAILY_CLOSING_SUMMARY: 'notification.DAILY_CLOSING_SUMMARY.title',
 }
 
 export const NOTIFICATION_DETAIL_KEYS: Record<NotificationEventType, TranslationKey> = {
@@ -75,6 +79,8 @@ export const NOTIFICATION_DETAIL_KEYS: Record<NotificationEventType, Translation
   UPI_PAYMENT_RECEIVED: 'notification.UPI_PAYMENT_RECEIVED.detail',
   CERT_PENDING_REVIEW: 'notification.CERT_PENDING_REVIEW.detail',
   GRIEVANCE_UPDATED: 'notification.GRIEVANCE_UPDATED.detail',
+  CONSULTATION_COMPLETED: 'notification.CONSULTATION_COMPLETED.detail',
+  DAILY_CLOSING_SUMMARY: 'notification.DAILY_CLOSING_SUMMARY.detail',
 }
 
 export const ROLE_ALLOWED_EVENTS: Record<DemoRole, NotificationEventType[]> = {
@@ -84,6 +90,7 @@ export const ROLE_ALLOWED_EVENTS: Record<DemoRole, NotificationEventType[]> = {
     'RX_ISSUED',
     'REFUND_UPDATED',
     'EMERGENCY_QR_ACCESSED',
+    'CONSULTATION_COMPLETED',
   ],
   DOCTOR: [
     'APPOINTMENT_BOOKED',
@@ -91,6 +98,7 @@ export const ROLE_ALLOWED_EVENTS: Record<DemoRole, NotificationEventType[]> = {
     'DOCTOR_VERIFIED',
     'TRIAL_REMINDER',
     'UPI_PAYMENT_RECEIVED',
+    'DAILY_CLOSING_SUMMARY',
   ],
   RECEPTIONIST: ['APPOINTMENT_BOOKED', 'TOKEN_ISSUED', 'UPI_PAYMENT_RECEIVED'],
   SUPER_ADMIN: ['CERT_PENDING_REVIEW', 'REFUND_UPDATED', 'GRIEVANCE_UPDATED'],
@@ -103,6 +111,7 @@ export const ROLE_EVENT_TABS: Record<DemoRole, Partial<Record<NotificationEventT
     RX_ISSUED: 'health',
     REFUND_UPDATED: 'health',
     EMERGENCY_QR_ACCESSED: 'family',
+    CONSULTATION_COMPLETED: 'health',
   },
   DOCTOR: {
     APPOINTMENT_BOOKED: 'opd',
@@ -110,11 +119,12 @@ export const ROLE_EVENT_TABS: Record<DemoRole, Partial<Record<NotificationEventT
     DOCTOR_VERIFIED: 'clinic',
     TRIAL_REMINDER: 'subscription',
     UPI_PAYMENT_RECEIVED: 'accounts',
+    DAILY_CLOSING_SUMMARY: 'accounts',
   },
   RECEPTIONIST: {
     APPOINTMENT_BOOKED: 'queue',
     TOKEN_ISSUED: 'queue',
-    UPI_PAYMENT_RECEIVED: 'clinic',
+    UPI_PAYMENT_RECEIVED: 'upi',
   },
   SUPER_ADMIN: {
     CERT_PENDING_REVIEW: 'credentialing',
@@ -142,6 +152,8 @@ export const EVENT_DOT_STYLES: Record<NotificationEventType, string> = {
   UPI_PAYMENT_RECEIVED: 'bg-emerald-600',
   CERT_PENDING_REVIEW: 'bg-amber-600',
   GRIEVANCE_UPDATED: 'bg-orange-500',
+  CONSULTATION_COMPLETED: 'bg-teal-500',
+  DAILY_CLOSING_SUMMARY: 'bg-blue-600',
 }
 
 const PARAM_KEYS: NotificationParamKey[] = [

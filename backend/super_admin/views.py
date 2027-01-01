@@ -1,4 +1,4 @@
-﻿from django.core.exceptions import PermissionDenied
+﻿from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -14,6 +14,7 @@ from consultations.serializers import (
     RefundResolveSerializer,
 )
 from consultations.services import escalate_stale_refunds
+from doctors.models import COUNCIL_REG_DUPLICATE_MESSAGE
 from doctors.serializers import AdminDoctorProfileSerializer
 from doctors.services import get_doctor, list_credentialing_queue, review_doctor
 from patients.services import get_patient_profile
@@ -55,17 +56,38 @@ class CredentialingReviewView(APIView):
     def patch(self, request, doctor_id):
         serializer = CredentialingReviewSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        doctor = review_doctor(doctor_id, serializer.validated_data['verification_status'])
+        data = serializer.validated_data
+        try:
+            doctor = review_doctor(
+                doctor_id,
+                verification_status=data.get('verification_status') or None,
+                upgrade_action=data.get('upgrade_action') or None,
+            )
+        except ValidationError:
+            return Response(
+                {'detail': COUNCIL_REG_DUPLICATE_MESSAGE},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if doctor is None:
             return Response({'detail': 'Doctor not found'}, status=404)
 
+        upgrade_action = data.get('upgrade_action')
+        if upgrade_action == 'APPROVE':
+            audit_action = 'DOCTOR_QUALIFICATION_UPGRADE_APPROVED'
+        elif upgrade_action == 'REJECT':
+            audit_action = 'DOCTOR_QUALIFICATION_UPGRADE_REJECTED'
+        else:
+            audit_action = 'DOCTOR_CREDENTIAL_REVIEWED'
         _audit(
             request,
-            'DOCTOR_CREDENTIAL_REVIEWED',
+            audit_action,
             'DoctorProfile',
             {
                 'doctor_id': str(doctor.id),
                 'verification_status': doctor.verification_status,
+                'qualification': doctor.qualification,
+                'council_reg_no': doctor.council_reg_no,
+                'upgrade_action': upgrade_action,
             },
         )
         return Response(AdminDoctorProfileSerializer(doctor).data)

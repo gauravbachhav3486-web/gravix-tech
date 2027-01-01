@@ -1,6 +1,9 @@
 from django.urls import path
 
-from doctors.views import DoctorCertificateFileView
+from doctors.views import (
+    DoctorAdminQualificationDocView,
+    DoctorCertificateFileView,
+)
 
 from .views import (
     AuditLogListView,
@@ -28,6 +31,11 @@ urlpatterns = [
         'admin/credentialing/<uuid:doctor_id>/certificate/',
         DoctorCertificateFileView.as_view(),
         name='admin-doctor-certificate',
+    ),
+    path(
+        'admin/credentialing/<uuid:doctor_id>/qualification-doc/',
+        DoctorAdminQualificationDocView.as_view(),
+        name='admin-doctor-qualification-doc',
     ),
     path(
         'admin/grievances/<uuid:ticket_id>/resolve/',

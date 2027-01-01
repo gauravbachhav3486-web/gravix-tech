@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from django.db.models import Q
+from django.db.models import Case, IntegerField, Q, When
 
 from .models import DoctorProfile
 
@@ -118,13 +118,78 @@ def get_doctor(doctor_id):
 
 
 def list_credentialing_queue():
-    return DoctorProfile.objects.all().order_by('verification_status', 'created_at')
+    return (
+        DoctorProfile.objects.annotate(
+            upgrade_priority=Case(
+                When(
+                    Q(pending_qualification__gt='')
+                    | Q(pending_council_reg_number__gt=''),
+                    then=0,
+                ),
+                default=1,
+                output_field=IntegerField(),
+            )
+        )
+        .all()
+        .order_by('upgrade_priority', 'verification_status', 'created_at')
+    )
 
 
-def review_doctor(doctor_id, verification_status: str):
+def review_doctor(
+    doctor_id,
+    verification_status: str | None = None,
+    upgrade_action: str | None = None,
+):
     doctor = get_doctor(doctor_id)
     if doctor is None:
         return None
-    doctor.verification_status = verification_status
-    doctor.save(update_fields=['verification_status'])
+
+    action = (upgrade_action or '').strip().upper()
+    has_pending_upgrade = bool(
+        (doctor.pending_qualification or '').strip()
+        or (doctor.pending_council_reg_number or '').strip()
+        or doctor.pending_qualification_doc
+    )
+    verified_status = REQUIRED_VERIFICATION_STATUS
+    promote_upgrade = action == 'APPROVE' or (
+        not action
+        and verification_status == verified_status
+        and has_pending_upgrade
+    )
+    reject_upgrade = action == 'REJECT' or (
+        not action
+        and verification_status == DoctorProfile.VerificationStatus.REJECTED
+        and has_pending_upgrade
+        and doctor.verification_status == verified_status
+    )
+    pending_doc = None
+
+    if promote_upgrade:
+        pending_qualification = (doctor.pending_qualification or '').strip()
+        pending_reg = (doctor.pending_council_reg_number or '').strip()
+        if pending_qualification:
+            doctor.qualification = pending_qualification
+        if pending_reg:
+            doctor.council_reg_no = pending_reg
+        doctor.verification_status = verified_status
+        doctor.is_verified = True
+        doctor.pending_qualification = ''
+        doctor.pending_council_reg_number = ''
+        pending_doc = doctor.pending_qualification_doc
+        doctor.pending_qualification_doc = None
+    elif reject_upgrade:
+        doctor.pending_qualification = ''
+        doctor.pending_council_reg_number = ''
+        pending_doc = doctor.pending_qualification_doc
+        doctor.pending_qualification_doc = None
+    elif verification_status:
+        doctor.verification_status = verification_status
+        doctor.is_verified = verification_status == verified_status
+
+    doctor.save()
+    if pending_doc and pending_doc.name:
+        try:
+            pending_doc.delete(save=False)
+        except OSError:
+            pass
     return doctor

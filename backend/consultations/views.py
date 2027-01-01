@@ -1,4 +1,4 @@
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Sum
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -274,6 +274,7 @@ class ConsultationConfirmPaymentView(APIView):
                 )
             actor_id = request.demo_actor.get('email') or doctor.email
             actor_role = 'DOCTOR'
+            collector_name = doctor.full_name
         elif role == 'RECEPTIONIST':
             staff = _active_staff(request)
             slot = get_object_or_404(ConsultationSlot, pk=consultation_id)
@@ -281,8 +282,14 @@ class ConsultationConfirmPaymentView(APIView):
                 raise PermissionDenied(
                     'Receptionists may confirm payments only for the assigned clinic'
                 )
+            if staff.desk_takeover_by_doctor:
+                raise PermissionDenied(
+                    'The doctor has temporarily taken over the front desk. '
+                    'Payment collection is paused.'
+                )
             actor_id = request.demo_actor.get('email') or staff.user.email
             actor_role = 'RECEPTIONIST'
+            collector_name = staff.staff_name
         else:
             raise PermissionDenied('Only clinic staff may confirm payments')
 
@@ -321,11 +328,14 @@ class ConsultationConfirmPaymentView(APIView):
         else:
             utr_number = None
 
+        paid_at = timezone.now()
         slot.payment_mode = payment_mode
         slot.utr_number = utr_number
         slot.payment_status = ConsultationSlot.PaymentStatus.PAID
-        slot.payment_confirmed_at = timezone.now()
+        slot.payment_confirmed_at = paid_at
         slot.payment_confirmed_by = actor_id
+        slot.collected_by = collector_name[:254]
+        slot.paid_at = paid_at
         slot.save(
             update_fields=[
                 'payment_mode',
@@ -333,6 +343,8 @@ class ConsultationConfirmPaymentView(APIView):
                 'payment_status',
                 'payment_confirmed_at',
                 'payment_confirmed_by',
+                'collected_by',
+                'paid_at',
             ]
         )
         _audit(
@@ -346,6 +358,8 @@ class ConsultationConfirmPaymentView(APIView):
                 'fee_amount': slot.fee_amount,
                 'utr_last4': slot.utr_number[-4:] if slot.utr_number else '',
                 'confirmed_by_role': actor_role,
+                'collected_by': slot.collected_by,
+                'paid_at': slot.paid_at.isoformat(),
             },
         )
         return Response(ConsultationSlotSerializer(slot).data)
@@ -439,6 +453,11 @@ class ConsultationRefundSettleView(APIView):
             if slot.doctor_id != staff.clinic_workspace.doctor_id:
                 raise PermissionDenied(
                     'Receptionists may settle refunds only for the assigned clinic'
+                )
+            if staff.desk_takeover_by_doctor:
+                raise PermissionDenied(
+                    'The doctor has temporarily taken over the front desk. '
+                    'Refund settlement is paused.'
                 )
             actor_role = 'RECEPTIONIST'
         else:
@@ -696,18 +715,24 @@ class PrescriptionIssueView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        rx = issue_prescription(
-            patient=patient,
-            doctor=doctor,
-            medical_system=data['medical_system'],
-            symptoms=data.get('symptoms'),
-            medicines=data.get('medicines'),
-            advised_tests=data.get('advised_tests'),
-            clinical_notes=data.get('clinical_notes', ''),
-            patient_weight_kg=data.get('patient_weight_kg'),
-            consultation=consultation,
-            actor_id=request.demo_actor.get('email') or doctor.email,
-        )
+        try:
+            rx = issue_prescription(
+                patient=patient,
+                doctor=doctor,
+                medical_system=data['medical_system'],
+                symptoms=data.get('symptoms'),
+                medicines=data.get('medicines'),
+                advised_tests=data.get('advised_tests'),
+                clinical_notes=data.get('clinical_notes', ''),
+                patient_weight_kg=data.get('patient_weight_kg'),
+                consultation=consultation,
+                actor_id=request.demo_actor.get('email') or doctor.email,
+            )
+        except (IntegrityError, Exception):
+            return Response(
+                {'detail': 'Unable to issue prescription right now. Please try again.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
         return Response(
             DigitalPrescriptionSerializer(rx).data,
             status=status.HTTP_201_CREATED,

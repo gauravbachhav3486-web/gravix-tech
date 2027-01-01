@@ -1,4 +1,5 @@
 import re
+import secrets
 import uuid
 from datetime import datetime, timedelta
 
@@ -78,8 +79,36 @@ class DigitalPrescriptionManager(
     pass
 
 
+PAID_PAYMENT_STATUSES = (
+    'PAID',
+    'SETTLED',
+    'SIMULATED_PAID',
+    'CONSULT_COMPLETED',
+)
+
+
+class ImmutablePaymentAuditQuerySet(models.QuerySet):
+    """Prevent deletion once a payment has been captured."""
+
+    def delete(self):
+        if self.filter(
+            models.Q(payment_status__in=PAID_PAYMENT_STATUSES)
+            | models.Q(paid_at__isnull=False)
+        ).exists():
+            raise PermissionDenied('Paid payment audit logs cannot be deleted')
+        return super().delete()
+
+
+class ImmutablePaymentAuditManager(
+    models.Manager.from_queryset(ImmutablePaymentAuditQuerySet)
+):
+    pass
+
+
 class ConsultationSlot(models.Model):
     """A 15-minute clinic or audio consultation slot."""
+
+    objects = ImmutablePaymentAuditManager()
 
     class BookingMode(models.TextChoices):
         SCHEDULED_AUDIO = 'SCHEDULED_AUDIO', 'Scheduled Audio'
@@ -189,6 +218,12 @@ class ConsultationSlot(models.Model):
         blank=True,
         default='',
     )
+    collected_by = models.CharField(
+        max_length=254,
+        blank=True,
+        default='',
+    )
+    paid_at = models.DateTimeField(null=True, blank=True)
     refund_status = models.CharField(
         max_length=20,
         choices=RefundStatus.choices,
@@ -218,6 +253,27 @@ class ConsultationSlot(models.Model):
 
     def __str__(self):
         return f"{self.patient_id} with {self.doctor_id} @ {self.slot_time}"
+
+    def save(self, *args, **kwargs):
+        if not self.token_number:
+            self.token_number = generate_opd_token(self.doctor, self.slot_time)
+        if (
+            self.payment_status in PAID_PAYMENT_STATUSES
+            and self.paid_at is None
+        ):
+            self.paid_at = timezone.now()
+            update_fields = kwargs.get('update_fields')
+            if update_fields is not None and 'paid_at' not in update_fields:
+                kwargs['update_fields'] = (*tuple(update_fields), 'paid_at')
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        if (
+            self.payment_status in PAID_PAYMENT_STATUSES
+            or self.paid_at is not None
+        ):
+            raise PermissionDenied('Paid payment audit logs cannot be deleted')
+        return super().delete(*args, **kwargs)
 
 
 class MedicineCatalog(models.Model):
@@ -404,6 +460,8 @@ class DigitalPrescription(models.Model):
     def save(self, *args, **kwargs):
         if not self._state.adding:
             raise PermissionDenied('Issued prescriptions are immutable')
+        if not self.rx_code or DigitalPrescription.objects.filter(rx_code=self.rx_code).exists():
+            self.rx_code = generate_unique_rx_code()
         self.clinical_notes = sanitize_text(self.clinical_notes)
         self.symptoms = sanitize_value(self.symptoms)
         self.medicines = sanitize_value(self.medicines)
@@ -433,6 +491,23 @@ class DigitalPrescription(models.Model):
 
     def __str__(self):
         return f"{self.rx_code} — {self.patient_id}"
+
+
+def generate_unique_rx_code():
+    now = timezone.now()
+    prefix = f'GRX-RX-{now.year}-'
+    max_sequence = 0
+    for code in DigitalPrescription.objects.filter(rx_code__startswith=prefix).values_list(
+        'rx_code', flat=True
+    ):
+        suffix = code.rsplit('-', 1)[-1]
+        if suffix.isdigit():
+            max_sequence = max(max_sequence, int(suffix))
+    candidate = f'{prefix}{max_sequence + 1:04d}'
+    if DigitalPrescription.objects.filter(rx_code=candidate).exists():
+        suffix = ''.join(secrets.choice('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') for _ in range(4))
+        candidate = f'{prefix}{max_sequence + 1:04d}-{suffix}'
+    return candidate
 
 
 class EmergencyAccessSession(models.Model):

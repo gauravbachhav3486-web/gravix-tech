@@ -8,6 +8,7 @@ import {
   hashResponder,
   loadEmergencyProfile,
   loadEmergencyScanContext,
+  saveEmergencyScanContext,
 } from '../lib/emergency'
 import type { EmergencyProfile, EmergencyScanContext } from '../lib/emergency'
 import { ApiError, apiRequest } from '../lib/apiClient'
@@ -32,9 +33,38 @@ const formatCountdown = (seconds: number) =>
 const EmergencyScanPage = () => {
   const navigate = useNavigate()
   const { lang, setLang, t } = useLanguage()
-  const [scanContext] = useState<EmergencyScanContext | null>(() =>
-    loadEmergencyScanContext()
+  const [queryState] = useState<{
+    context: EmergencyScanContext | null
+    expired: boolean
+    fromQuery: boolean
+  }>(() => {
+    if (typeof window === 'undefined') {
+      return { context: null, expired: false, fromQuery: false }
+    }
+    const params = new URLSearchParams(window.location.search)
+    const patientId = (params.get('patient') || '').trim()
+    const token = (params.get('token') || '').trim()
+    const fullName = (params.get('name') || '').trim()
+    if (!patientId || !token) {
+      return { context: null, expired: false, fromQuery: false }
+    }
+    const expires = Number(params.get('expires') || 0)
+    const hasActiveExpiry = Number.isFinite(expires) && expires > Date.now()
+    return {
+      context: { patientId, token, fullName: fullName || undefined },
+      expired: !hasActiveExpiry,
+      fromQuery: true,
+    }
+  })
+  const queryExpired = queryState.expired
+  const [scanContext] = useState<EmergencyScanContext | null>(
+    () => queryState.context ?? loadEmergencyScanContext()
   )
+  useEffect(() => {
+    if (queryState.fromQuery && !queryState.expired && queryState.context) {
+      saveEmergencyScanContext(queryState.context)
+    }
+  }, [queryState])
   const [profile] = useState<EmergencyProfile | null>(() =>
     loadEmergencyProfile(scanContext?.patientId)
   )
@@ -73,6 +103,12 @@ const EmergencyScanPage = () => {
     : ''
 
   const unlockProfile = async () => {
+    if (queryExpired) {
+      setError(
+        'This emergency QR has expired. Ask the patient to renew the 4-hour emergency card.'
+      )
+      return
+    }
     if (!scanContext?.token || !scanContext.patientId) {
       setError('No emergency QR is active. Open the selected family member emergency card first.')
       return
@@ -212,6 +248,11 @@ const EmergencyScanPage = () => {
                   {t("No emergency QR scan is active. Return to the Patient Portal, select the family member, and open their emergency QR card.")}
                 </p>
               )}
+              {queryExpired && (
+                <p className="mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-700">
+                  {t("This emergency QR has expired. Ask the patient to renew the 4-hour emergency card.")}
+                </p>
+              )}
               {expired && (
                 <p className="mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-700">
                   {t("Emergency session expired. Critical data is locked again — unlock once more if care is still in progress.")}
@@ -267,9 +308,9 @@ const EmergencyScanPage = () => {
                   onClick={() => {
                     void unlockProfile()
                   }}
-                  disabled={unlocking || !scanContext}
+                  disabled={unlocking || !scanContext || queryExpired}
                   className={
-                    unlocking || !scanContext
+                    unlocking || !scanContext || queryExpired
                       ? 'w-full cursor-not-allowed rounded-xl bg-slate-300 py-3 text-sm font-bold text-white'
                       : 'w-full rounded-xl bg-[#16A6A1] py-3 text-sm font-bold text-white transition-colors hover:bg-[#128A86]'
                   }

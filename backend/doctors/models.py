@@ -1,4 +1,5 @@
 import uuid
+from datetime import time as datetime_time
 from urllib.parse import quote_plus
 
 from django.core.exceptions import ValidationError
@@ -34,6 +35,10 @@ def default_slot_durations():
     return [15, 30, 45, 60]
 
 
+def default_clinic_closing_time():
+    return datetime_time(21, 0)
+
+
 class DoctorProfile(models.Model):
     """Verified-by-platform-admin doctor directory entry (no government claim)."""
 
@@ -60,6 +65,12 @@ class DoctorProfile(models.Model):
         )
         REJECTED = 'REJECTED', 'Rejected'
 
+    class LiveOpdStatus(models.TextChoices):
+        AVAILABLE = 'AVAILABLE', 'Available for OPD'
+        IN_CONSULT = 'IN_CONSULT', 'In Consultation'
+        ON_BREAK = 'ON_BREAK', 'On Break'
+        CLOSED = 'CLOSED', 'Closed Today'
+
     class SubscriptionTier(models.TextChoices):
         TRIAL = 'TRIAL', '30-Day Free Trial'
         STARTER = 'STARTER', 'Clinic Starter'
@@ -79,10 +90,19 @@ class DoctorProfile(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     full_name = models.CharField(max_length=150)
     email = models.EmailField(unique=True)
+    phone_number = models.CharField(max_length=15, blank=True, default='')
     medical_system = models.CharField(max_length=120, choices=MedicalSystem.choices)
     specialty = models.CharField(max_length=120)
+    qualification = models.CharField(max_length=150, blank=True, default='')
     clinic_city = models.CharField(max_length=120, blank=True, default="")
     council_reg_no = models.CharField(max_length=60, unique=True)
+    avatar = models.FileField(
+        upload_to='doctor_avatars/',
+        blank=True,
+        default='',
+    )
+    signature_text = models.CharField(max_length=200, blank=True, default='')
+    stamp_text = models.CharField(max_length=200, blank=True, default='')
     certificate_file = models.FileField(
         upload_to='doctor_certificates/',
         blank=True,
@@ -97,6 +117,27 @@ class DoctorProfile(models.Model):
         max_length=40,
         choices=VerificationStatus.choices,
         default=VerificationStatus.PENDING,
+    )
+    is_verified = models.BooleanField(default=False)
+    live_opd_status = models.CharField(
+        max_length=20,
+        choices=LiveOpdStatus.choices,
+        default=LiveOpdStatus.AVAILABLE,
+    )
+    pending_qualification = models.CharField(
+        max_length=150,
+        blank=True,
+        default='',
+    )
+    pending_council_reg_number = models.CharField(
+        max_length=100,
+        blank=True,
+        default='',
+    )
+    pending_qualification_doc = models.FileField(
+        upload_to='doctor_upgrades/',
+        blank=True,
+        null=True,
     )
     is_active = models.BooleanField(default=True)
     subscription_tier = models.CharField(
@@ -146,6 +187,26 @@ class DoctorProfile(models.Model):
 
     def save(self, *args, **kwargs):
         self.council_reg_no = (self.council_reg_no or '').strip()
+        self.qualification = (self.qualification or '').strip()
+        self.pending_qualification = (self.pending_qualification or '').strip()
+        self.pending_council_reg_number = (
+            self.pending_council_reg_number or ''
+        ).strip()
+        is_verified_status = (
+            self.verification_status
+            == self.VerificationStatus.DOCUMENTS_REVIEWED_BY_ADMIN
+        )
+        previous_verified = False
+        if not self._state.adding and self.pk:
+            previous_verified = bool(
+                DoctorProfile.objects.filter(pk=self.pk)
+                .values_list('is_verified', flat=True)
+                .first()
+            )
+        if is_verified_status:
+            self.is_verified = True
+        elif previous_verified:
+            self.is_verified = False
         duplicate = (
             DoctorProfile.objects.exclude(pk=self.pk)
             .filter(council_reg_no__iexact=self.council_reg_no)
@@ -155,6 +216,11 @@ class DoctorProfile(models.Model):
             raise ValidationError(
                 {'council_reg_no': COUNCIL_REG_DUPLICATE_MESSAGE}
             )
+        update_fields = kwargs.get('update_fields')
+        if update_fields is not None:
+            fields = tuple(update_fields)
+            if 'is_verified' not in fields:
+                kwargs['update_fields'] = (*fields, 'is_verified')
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -205,6 +271,9 @@ class ClinicWorkspace(models.Model):
         choices=PrintMode.choices,
         default=PrintMode.FULL_DIGITAL_LETTERHEAD,
     )
+    clinic_closing_time = models.TimeField(
+        default=default_clinic_closing_time,
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -253,6 +322,17 @@ class ClinicStaff(models.Model):
         related_name='staff',
     )
     staff_name = models.CharField(max_length=150)
+    staff_phone = models.CharField(max_length=15, blank=True, default='')
+    invite_code = models.CharField(
+        max_length=12,
+        unique=True,
+        null=True,
+        blank=True,
+    )
+    clinic_closing_time = models.TimeField(
+        default=default_clinic_closing_time,
+    )
+    desk_takeover_by_doctor = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -262,6 +342,43 @@ class ClinicStaff(models.Model):
 
     def __str__(self):
         return f'{self.staff_name} — {self.clinic_workspace.clinic_name}'
+
+
+class StaffInvite(models.Model):
+    clinic_workspace = models.ForeignKey(
+        ClinicWorkspace,
+        on_delete=models.CASCADE,
+        related_name='staff_invites',
+    )
+    doctor = models.ForeignKey(
+        DoctorProfile,
+        on_delete=models.CASCADE,
+        related_name='staff_invites',
+    )
+    invite_code = models.CharField(max_length=12, unique=True)
+    staff_name = models.CharField(max_length=150)
+    staff_phone = models.CharField(max_length=15)
+    clinic_closing_time = models.TimeField(
+        default=default_clinic_closing_time,
+    )
+    staff = models.OneToOneField(
+        ClinicStaff,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='source_invite',
+    )
+    is_active = models.BooleanField(default=True, db_index=True)
+    redeemed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'doctors_staff_invite'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.invite_code} — {self.staff_name} ({self.clinic_workspace.clinic_name})'
 
 
 class HospitalOrganization(models.Model):

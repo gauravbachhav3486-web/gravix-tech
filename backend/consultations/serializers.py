@@ -118,6 +118,8 @@ class ConsultationSlotSerializer(serializers.ModelSerializer):
             'utr_number',
             'payment_confirmed_at',
             'payment_confirmed_by',
+            'collected_by',
+            'paid_at',
             'refund_status',
             'refund_status_label',
             'refund_reason',

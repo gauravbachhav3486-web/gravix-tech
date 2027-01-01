@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import io
+import re
 import struct
 import uuid
 import zlib
-from datetime import timedelta
+from datetime import time, timedelta
 
 from django.core.files.base import ContentFile
 from django.core.management.base import BaseCommand
@@ -577,12 +578,16 @@ RECEPTIONISTS = [
         'clinic_key': 'patil',
         'staff_name': 'Sneha Patil',
         'email': 'reception.patil@gravixhealth.demo',
+        'staff_phone': '9000000401',
+        'invite_code': 'GRX-1401',
     },
     {
         'key': 'deshpande',
         'clinic_key': 'deshpande',
         'staff_name': 'Rutuja Deshmukh',
         'email': 'reception.deshpande@gravixhealth.demo',
+        'staff_phone': '9000000402',
+        'invite_code': 'GRX-1402',
     },
 ]
 
@@ -1006,15 +1011,45 @@ def _seed_role_notifications(patient, doctor):
         )
 
 
+def _qualification_from_specialty(specialty):
+    text = (specialty or '').strip()
+    if not text:
+        return ''
+    match = re.search(r'\(([^()]*)\)\s*$', text)
+    degree_markers = (
+        'MS',
+        'MD',
+        'DM',
+        'BAMS',
+        'BHMS',
+        'BDS',
+        'MDS',
+        'DGO',
+        'DNB',
+        'MBBS',
+    )
+    if match and any(marker in match.group(1) for marker in degree_markers):
+        return match.group(1).strip()[:150]
+    return text[:150]
+
+
 class Command(BaseCommand):
     help = 'Seed synthetic doctors, patients, consent, grievances, and audit logs.'
 
     @transaction.atomic
     def handle(self, *args, **options):
         doctors = {}
-        for data in DOCTORS:
+        for doctor_index, data in enumerate(DOCTORS, start=1):
             key = data['key']
             defaults = {field: value for field, value in data.items() if field not in {'key', 'email'}}
+            defaults.setdefault(
+                'qualification',
+                _qualification_from_specialty(defaults.get('specialty', '')),
+            )
+            defaults.setdefault(
+                'phone_number',
+                f'9000001{doctor_index:03d}',
+            )
             doctor, created = DoctorProfile.objects.update_or_create(
                 email=data['email'],
                 defaults=defaults,
@@ -1239,6 +1274,7 @@ class Command(BaseCommand):
                 defaults={
                     'role': PlatformUser.Role.RECEPTIONIST,
                     'linked_doctor': clinic.doctor,
+                    'phone_number': data['staff_phone'],
                     'is_active': True,
                 },
             )
@@ -1250,6 +1286,10 @@ class Command(BaseCommand):
                 defaults={
                     'clinic_workspace': clinic,
                     'staff_name': data['staff_name'],
+                    'staff_phone': data['staff_phone'],
+                    'invite_code': data['invite_code'],
+                    'clinic_closing_time': time(21, 0),
+                    'desk_takeover_by_doctor': False,
                     'is_active': True,
                 },
             )

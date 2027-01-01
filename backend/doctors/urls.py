@@ -3,10 +3,16 @@ from django.urls import path
 from .views import (
     ClinicAssetView,
     ClinicPublicView,
+    DailyClosingSummaryView,
+    DeskTakeoverView,
+    DoctorAvatarView,
     DoctorCertificatePurgeView,
     DoctorCertificateUploadView,
     DoctorCredentialAuditView,
     DoctorListView,
+    DoctorQualificationDocView,
+    DoctorQualificationUpgradeView,
+    DoctorSelfProfileView,
     DoctorSubscriptionActivateView,
     DoctorSubscriptionCreateOrderView,
     DoctorSubscriptionView,
@@ -22,6 +28,9 @@ from .views import (
     MyPatientDirectoryView,
     MyPatientRecordsView,
     PatientTimelineView,
+    StaffInviteCreateView,
+    StaffJoinView,
+    StaffRevokeView,
 )
 
 urlpatterns = [
@@ -95,6 +104,51 @@ urlpatterns = [
         'me/workspace/assets/<str:asset_kind>/',
         ClinicAssetView.as_view(),
         name='clinic-workspace-asset',
+    ),
+    path(
+        'staff/invite/',
+        StaffInviteCreateView.as_view(),
+        name='clinic-staff-invite',
+    ),
+    path(
+        'staff/join/',
+        StaffJoinView.as_view(),
+        name='clinic-staff-join',
+    ),
+    path(
+        'staff/<int:staff_id>/revoke/',
+        StaffRevokeView.as_view(),
+        name='clinic-staff-revoke',
+    ),
+    path(
+        'desk-takeover/',
+        DeskTakeoverView.as_view(),
+        name='clinic-desk-takeover',
+    ),
+    path(
+        'daily-closing-summary/',
+        DailyClosingSummaryView.as_view(),
+        name='clinic-daily-closing-summary',
+    ),
+    path(
+        'me/profile/',
+        DoctorSelfProfileView.as_view(),
+        name='doctor-self-profile',
+    ),
+    path(
+        'me/profile/avatar/',
+        DoctorAvatarView.as_view(),
+        name='doctor-self-avatar',
+    ),
+    path(
+        'me/qualification-upgrade/',
+        DoctorQualificationUpgradeView.as_view(),
+        name='doctor-qualification-upgrade',
+    ),
+    path(
+        'me/qualification-upgrade/document/',
+        DoctorQualificationDocView.as_view(),
+        name='doctor-self-qualification-doc',
     ),
     path(
         'me/certificate/upload/',

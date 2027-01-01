@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { BadgeCheck, Building2, Camera, Check, Languages, LogOut, QrCode, ScanLine, Search, ShieldCheck, X } from 'lucide-react'
 import PortalLayout from '../PortalLayout'
 import EmptyState from '../EmptyState'
 import CouncilVerifiedBadge from '../CouncilVerifiedBadge'
@@ -30,12 +31,18 @@ type DoctorRecord = {
   name: string
   system: string
   degree: string
+  qualification?: string
   regNo: string
   docs: string[]
   status: DoctorStatus
   verificationStatus?: string
   councilRegNo?: string
   reviewedAt?: string
+  pendingQualification?: string
+  pendingCouncilRegNo?: string
+  pendingQualificationDocAvailable?: boolean
+  pendingQualificationDocUrl?: string | null
+  pendingQualificationDocMimeType?: string
   certificateAvailable?: boolean
   certificateUrl?: string | null
   certificateMimeType?: string
@@ -76,11 +83,19 @@ type ApiCredentialDoctor = {
   full_name: string
   medical_system_display: string
   specialty: string
+  qualification: string
   council_reg_no: string
   verification_status: string
   verification_status_display: string
+  is_verified: boolean
+  live_opd_status: string
   is_active: boolean
   consultation_fee: string
+  pending_qualification: string
+  pending_council_reg_number: string
+  pending_qualification_doc_available: boolean
+  pending_qualification_doc_url: string | null
+  pending_qualification_doc_mime_type: string
   certificate_available: boolean
   certificate_url: string | null
   certificate_mime_type: string
@@ -226,9 +241,23 @@ const TABS = [
   { key: 'users', label: 'User Management' },
   { key: 'grievances', label: 'Grievances & Disputes' },
   { key: 'refunds', label: 'Refund Escalations' },
+  { key: 'clinics', label: 'Clinics' },
   { key: 'audit-logs', label: 'Privacy-Safe Audit Logs' },
   { key: 'dpdp', label: 'DPDP Compliance' },
 ]
+
+const MOBILE_TABS = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'credentialing', label: 'Verify Docs' },
+  { key: 'refunds', label: 'Refunds' },
+  { key: 'clinics', label: 'Clinics' },
+]
+
+const ADMIN_LANGUAGE_OPTIONS = [
+  { value: 'en', short: 'EN', label: 'English' },
+  { value: 'mr', short: 'MR', label: 'Marathi' },
+  { value: 'hi', short: 'HI', label: 'Hindi' },
+] as const
 
 const USER_FILTERS = ['All', 'Patients', 'Doctors'] as const
 const AUDIT_ROLES: Array<'All' | AuditRole> = [
@@ -247,6 +276,17 @@ const AdminPortal = () => {
   const { lang, setLang, t, tStatus } = useLanguage()
   const [tab, setTab] = useState('overview')
   const [toast, setToast] = useState<string | null>(null)
+  const [profileDrawerOpen, setProfileDrawerOpen] = useState(false)
+  const [scanOpen, setScanOpen] = useState(false)
+  const [scanInput, setScanInput] = useState('')
+  const [scanResult, setScanResult] = useState<{ kind: 'rx' | 'emergency' | 'clinic' | 'unknown'; code: string; title: string; detail: string; ok: boolean } | null>(null)
+  const [scanCameraError, setScanCameraError] = useState('')
+  const [scanCameraLive, setScanCameraLive] = useState(false)
+  const [clinicSearch, setClinicSearch] = useState('')
+  const scanVideoRef = useRef<HTMLVideoElement | null>(null)
+  const scanStreamRef = useRef<MediaStream | null>(null)
+  const scanFrameRef = useRef<number | null>(null)
+  const scanHandlingRef = useRef(false)
 
   const [doctors, setDoctors] = useState<DoctorRecord[]>([
     {
@@ -312,6 +352,12 @@ const AdminPortal = () => {
   const [certificatePreviewIsPdf, setCertificatePreviewIsPdf] = useState(false)
   const [certificatePreviewLoading, setCertificatePreviewLoading] = useState(false)
   const [certificatePreviewError, setCertificatePreviewError] = useState('')
+  const [upgradeDocsDoctor, setUpgradeDocsDoctor] = useState<DoctorRecord | null>(null)
+  const [upgradePreviewUrl, setUpgradePreviewUrl] = useState('')
+  const [upgradePreviewIsPdf, setUpgradePreviewIsPdf] = useState(false)
+  const [upgradePreviewLoading, setUpgradePreviewLoading] = useState(false)
+  const [upgradePreviewError, setUpgradePreviewError] = useState('')
+  const [upgradeBusyId, setUpgradeBusyId] = useState('')
 
   const [users, setUsers] = useState<PlatformUser[]>([
     { id: 'u1', name: 'Aisha R.', role: 'Patient', status: 'Active', actorHash: 'usr_8f92a1c4' },
@@ -425,6 +471,107 @@ const AdminPortal = () => {
   const [resolvingRefundId, setResolvingRefundId] = useState('')
   const [refundNotice, setRefundNotice] = useState('')
 
+  const stopAdminCamera = () => {
+    if (scanFrameRef.current !== null) {
+      window.cancelAnimationFrame(scanFrameRef.current)
+      scanFrameRef.current = null
+    }
+    if (scanStreamRef.current) {
+      scanStreamRef.current.getTracks().forEach((track) => track.stop())
+      scanStreamRef.current = null
+    }
+    if (scanVideoRef.current) scanVideoRef.current.srcObject = null
+    setScanCameraLive(false)
+  }
+
+  const closeAdminScanner = () => {
+    stopAdminCamera()
+    scanHandlingRef.current = false
+    setScanOpen(false)
+    setScanInput('')
+    setScanResult(null)
+    setScanCameraError('')
+  }
+
+  const openAdminScanner = () => {
+    setScanInput('')
+    setScanResult(null)
+    setScanCameraError('')
+    scanHandlingRef.current = false
+    setScanOpen(true)
+  }
+
+  useEffect(() => {
+    if (!scanOpen) {
+      stopAdminCamera()
+      return
+    }
+    let active = true
+    const start = async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setScanCameraError(t('Camera unavailable. Enter code manually.'))
+        return
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false })
+        if (!active) { stream.getTracks().forEach((tr) => tr.stop()); return }
+        scanStreamRef.current = stream
+        if (scanVideoRef.current) {
+          scanVideoRef.current.srcObject = stream
+          await scanVideoRef.current.play().catch(() => undefined)
+        }
+        setScanCameraLive(true)
+        const Detector = (window as Window & { BarcodeDetector?: new (opts: { formats: string[] }) => { detect: (src: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>> } }).BarcodeDetector
+        if (Detector) {
+          const detector = new Detector({ formats: ['qr_code'] })
+          const tick = async () => {
+            if (!active || !scanVideoRef.current || scanHandlingRef.current) return
+            try {
+              const codes = await detector.detect(scanVideoRef.current)
+              const value = codes.find((c) => (c.rawValue || '').trim())?.rawValue?.trim()
+              if (value) { scanHandlingRef.current = true; setScanInput(value); evaluateAdminScan(value); return }
+            } catch { /* ignore */ }
+            scanFrameRef.current = window.requestAnimationFrame(() => void tick())
+          }
+          scanFrameRef.current = window.requestAnimationFrame(() => void tick())
+        }
+      } catch {
+        if (active) setScanCameraError(t('Camera unavailable. Enter code manually.'))
+      }
+    }
+    void start()
+    return () => { active = false; stopAdminCamera() }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanOpen])
+
+  const evaluateAdminScan = (rawValue: string) => {
+    const raw = rawValue.trim()
+    if (!raw) {
+      setScanResult({ kind: 'unknown', code: '', title: t('Enter a QR code or value'), detail: t('Paste or type a GRAVIX QR payload to audit it.'), ok: false })
+      return
+    }
+    const upper = raw.toUpperCase()
+    const rx = raw.match(/GRX-RX-[A-Z0-9-]+/i)?.[0]?.toUpperCase()
+    const emergency = raw.match(/GRX-(?:EMG|EMER)-[A-Z0-9-]+/i)?.[0]?.toUpperCase()
+    if (rx) {
+      setScanResult({ kind: 'rx', code: rx, title: t('SHA-256 Rx Ledger Active'), detail: t('Prescription QR format detected. Use Verify Docs / audit flow for full ledger verification.'), ok: true })
+      return
+    }
+    if (emergency) {
+      const expiresRaw = (() => { try { const u = new URL(raw); return u.searchParams.get('expires'); } catch { const m = raw.match(/[?&]expires=(\d+)/i); return m?.[1] ?? null } })()
+      const expiresAt = Number(expiresRaw)
+      const expired = expiresRaw && Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= Date.now()
+      setScanResult({ kind: 'emergency', code: emergency, title: expired ? t('Emergency QR expired') : t('Emergency QR detected'), detail: expired ? t('This 4-hour emergency access QR has expired.') : t('4-hour emergency access QR detected. Access logs remain metadata-only.'), ok: !expired })
+      return
+    }
+    if (upper.includes('/C/') || upper.startsWith('GRX-CLINIC') || upper.includes('CLINIC')) {
+      const code = raw.match(/GRX-CLINIC-[A-Z0-9-]+/i)?.[0]?.toUpperCase() || raw
+      setScanResult({ kind: 'clinic', code, title: t('Clinic standee QR detected'), detail: t('Clinic QR payload detected. Review clinic status in Clinics directory.'), ok: true })
+      return
+    }
+    setScanResult({ kind: 'unknown', code: raw, title: t('Unrecognized QR'), detail: t('No GRAVIX Rx, Emergency, or Clinic QR pattern was found.'), ok: false })
+  }
+
   const loadLiveAdminData = async () => {
     const [credentialing, grievances, audit, refunds] =
       await Promise.allSettled([
@@ -444,7 +591,8 @@ const AdminPortal = () => {
           id: doctor.id,
           name: doctor.full_name,
           system: doctor.medical_system_display,
-          degree: doctor.specialty,
+          degree: doctor.qualification || doctor.specialty,
+          qualification: doctor.qualification,
           regNo: doctor.council_reg_no,
           docs: [
             'Medical Council Registration Certificate (live)',
@@ -467,6 +615,11 @@ const AdminPortal = () => {
           certificatePurgedAt: doctor.certificate_purged_at,
           antiQuackeryDeclared: doctor.anti_quackery_declared,
           registryLinks: doctor.council_registry_links,
+          pendingQualification: doctor.pending_qualification,
+          pendingCouncilRegNo: doctor.pending_council_reg_number,
+          pendingQualificationDocAvailable: doctor.pending_qualification_doc_available,
+          pendingQualificationDocUrl: doctor.pending_qualification_doc_url,
+          pendingQualificationDocMimeType: doctor.pending_qualification_doc_mime_type,
         }))
       )
     }
@@ -565,6 +718,81 @@ const AdminPortal = () => {
     },
     [certificatePreviewUrl]
   )
+
+  const closeUpgradeDocs = () => {
+    setUpgradeDocsDoctor(null)
+    setUpgradePreviewUrl('')
+    setUpgradePreviewIsPdf(false)
+    setUpgradePreviewLoading(false)
+    setUpgradePreviewError('')
+  }
+
+  const openUpgradeDocs = async (doctor: DoctorRecord) => {
+    setUpgradeDocsDoctor(doctor)
+    setUpgradePreviewError('')
+    setUpgradePreviewUrl('')
+    setUpgradePreviewIsPdf(false)
+    setUpgradePreviewLoading(false)
+    if (!doctor.pendingQualificationDocUrl) return
+    setUpgradePreviewLoading(true)
+    try {
+      const url = await fetchProtectedBlob(doctor.pendingQualificationDocUrl, {
+        role: 'SUPER_ADMIN',
+      })
+      setUpgradePreviewUrl(url)
+      setUpgradePreviewIsPdf(
+        (doctor.pendingQualificationDocMimeType || '').includes('pdf') ||
+          /\.pdf(?:$|\?)/i.test(doctor.pendingQualificationDocUrl)
+      )
+    } catch (error) {
+      setUpgradePreviewError(
+        error instanceof ApiError
+          ? error.message
+          : t('Could not load certificate preview.')
+      )
+    } finally {
+      setUpgradePreviewLoading(false)
+    }
+  }
+
+  useEffect(
+    () => () => {
+      if (upgradePreviewUrl) URL.revokeObjectURL(upgradePreviewUrl)
+    },
+    [upgradePreviewUrl]
+  )
+
+  const decideUpgrade = async (doctor: DoctorRecord, action: 'APPROVE' | 'REJECT') => {
+    if (upgradeBusyId) return
+    setUpgradeBusyId(doctor.id)
+    try {
+      await apiRequest(`/admin/credentialing/${doctor.id}/review/`, {
+        method: 'PATCH',
+        role: 'SUPER_ADMIN',
+        body: { upgrade_action: action },
+      })
+      setToast(
+        action === 'APPROVE'
+          ? 'Upgrade approved - doctor credential promoted.'
+          : 'Upgrade rejected - existing verified credentials retained.'
+      )
+      addLog(
+        action === 'APPROVE'
+          ? `Approved qualification upgrade for ${doctor.name}`
+          : `Rejected qualification upgrade for ${doctor.name}`
+      )
+      closeUpgradeDocs()
+      await loadLiveAdminData()
+    } catch (error) {
+      setToast(
+        error instanceof ApiError
+          ? error.message
+          : t('Could not sync the upgrade decision.')
+      )
+    } finally {
+      setUpgradeBusyId('')
+    }
+  }
 
   useEffect(() => {
     void loadLiveAdminData()
@@ -894,6 +1122,13 @@ const AdminPortal = () => {
     }
   }
 
+  const pendingUpgradeDoctors = doctors.filter((doctor) =>
+    Boolean(
+      doctor.pendingQualification ||
+        doctor.pendingCouncilRegNo ||
+        doctor.pendingQualificationDocAvailable
+    )
+  )
   const pendingReviews = doctors.filter((doctor) => doctor.status === 'Pending').length
   const verifiedDoctors = doctors.filter((doctor) => doctor.status === 'Approved').length
   const rejectedDoctors = doctors.filter((doctor) => doctor.status === 'Rejected').length
@@ -935,8 +1170,47 @@ const AdminPortal = () => {
     { label: 'Rejected', count: rejectedDoctors, barClass: 'bg-red-400' },
   ]
 
+  const clinicDirectory = useMemo(() => {
+    const base = [
+      { id: 'c1', name: 'Patil Orthopaedic Clinic', doctor: 'Dr. R. Patil', tier: 'Clinic Pro', status: 'Active' as const, city: 'Pune' },
+      { id: 'c2', name: 'Kulkarni Homeo Care', doctor: 'Dr. S. Kulkarni', tier: 'Clinic Basic', status: 'Active' as const, city: 'Kolhapur' },
+      { id: 'c3', name: 'Deshmukh Ayurveda Kendra', doctor: 'Dr. A. Deshmukh', tier: 'Clinic Pro', status: 'Active' as const, city: 'Nashik' },
+      { id: 'c4', name: 'Joshi Surgical Centre', doctor: 'Dr. N. Joshi', tier: 'Hospital Hub', status: 'Suspended' as const, city: 'Mumbai' },
+    ]
+    return base.map((item) => {
+      const match = users.find((u) => u.name === item.doctor)
+      return { ...item, status: (match?.status === 'Suspended' ? 'Suspended' : item.status) as 'Active' | 'Suspended' }
+    })
+  }, [users])
+
+  const filteredClinics = useMemo(() => {
+    const q = clinicSearch.trim().toLowerCase()
+    if (!q) return clinicDirectory
+    return clinicDirectory.filter((c) => `${c.name} ${c.doctor} ${c.city} ${c.tier}`.toLowerCase().includes(q))
+  }, [clinicDirectory, clinicSearch])
+
+  const toggleClinicStatus = (clinicId: string) => {
+    const clinic = clinicDirectory.find((c) => c.id === clinicId)
+    if (!clinic) return
+    const next = clinic.status === 'Active' ? 'Suspended' : 'Active'
+    setUsers((prev) => prev.map((u) => (u.name === clinic.doctor ? { ...u, status: next } : u)))
+    addLog(`${next === 'Suspended' ? 'Suspended' : 'Activated'} clinic ${clinic.name}`, 'Admin', 'usr_adm1n001')
+    setToast(`${clinic.name} ${next === 'Suspended' ? 'suspended' : 'activated'}.`)
+  }
+
   return (
-    <PortalLayout activeTab={tab} setActiveTab={setTab} tabs={TABS} role="Super Admin">
+    <PortalLayout
+      activeTab={tab}
+      setActiveTab={setTab}
+      tabs={TABS}
+      mobileTabs={MOBILE_TABS}
+      role="Super Admin"
+      mobileBrandName="GRAVIX TECH"
+      mobileBrandSubLabel={t('COMMAND CENTER')}
+      mobileScanLabel="Audit QR"
+      onMobileProfileClick={() => setProfileDrawerOpen(true)}
+      onMobileScanQr={openAdminScanner}
+    >
       {liveNotice && (
         <div
           role="status"
@@ -991,7 +1265,7 @@ const AdminPortal = () => {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
             {[
               {
                 label: 'Pending Doctor Reviews',
@@ -1016,17 +1290,36 @@ const AdminPortal = () => {
             ].map((kpi) => (
               <div
                 key={kpi.label}
-                className="rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_2px_10px_rgba(20,45,78,0.04)]"
+                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_2px_10px_rgba(20,45,78,0.04)] sm:p-5"
               >
-                <p className="text-xs font-medium uppercase tracking-wider text-slate-500">
+                <p className="text-[10px] font-medium uppercase tracking-wider text-slate-500 sm:text-xs">
                   {t(kpi.label as TranslationKey)}
                 </p>
-                <p className="mt-2 text-3xl font-bold text-[#142D4E]">{kpi.value}</p>
-                <p className="mt-1 text-xs text-slate-400">
+                <p className="mt-2 text-2xl font-bold text-[#142D4E] sm:text-3xl">{kpi.value}</p>
+                <p className="mt-1 hidden text-xs text-slate-400 sm:block">
                   {t(kpi.hint as TranslationKey)}
                 </p>
               </div>
             ))}
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 md:hidden">
+            <button
+              type="button"
+              onClick={() => setTab('credentialing')}
+              className="flex min-h-[52px] items-center justify-center gap-2 rounded-2xl bg-[#0F766E] px-3 py-3 text-sm font-bold text-white shadow-sm"
+            >
+              <ShieldCheck size={16} />
+              {t('Verify Docs')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('refunds')}
+              className="flex min-h-[52px] items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-3 py-3 text-sm font-bold text-[#142D4E] shadow-sm"
+            >
+              <BadgeCheck size={16} className="text-[#0F766E]" />
+              {t('Refund Escalations')}
+            </button>
           </div>
 
           <div className="grid gap-6 lg:grid-cols-2">
@@ -1117,6 +1410,116 @@ const AdminPortal = () => {
               
               {t("Review synthetic documents across Allopathy, Homeopathy and Ayurveda systems.")}
             </p>
+          </div>
+
+          <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-6 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="flex flex-wrap items-center gap-2 text-base font-bold text-[#142D4E]">
+                  {t('Qualification Upgrade Requests')}
+                  <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-800">
+                    {pendingUpgradeDoctors.length}
+                  </span>
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  {t(
+                    'Review pending degree and council registration changes with certificate proof.'
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {pendingUpgradeDoctors.length === 0 ? (
+              <p className="mt-4 rounded-xl border border-dashed border-amber-200 bg-white/70 px-4 py-3 text-xs font-medium text-slate-500">
+                {t('No pending qualification upgrades.')}
+              </p>
+            ) : (
+              <div className="mt-4 grid gap-3 lg:grid-cols-2">
+                {pendingUpgradeDoctors.map((doctor) => (
+                  <div
+                    key={doctor.id}
+                    className="rounded-2xl border border-amber-200 bg-white p-4"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="flex flex-wrap items-center gap-1.5 text-sm font-bold text-[#142D4E]">
+                          <span>{doctor.name}</span>
+                          <CouncilVerifiedBadge
+                            verificationStatus={doctor.verificationStatus}
+                            councilRegNo={doctor.councilRegNo || doctor.regNo}
+                          />
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          {t(doctor.system as TranslationKey)} • {doctor.degree}
+                        </p>
+                      </div>
+                      <span className="whitespace-nowrap rounded-full bg-amber-100 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-amber-800">
+                        {t('Pending Upgrade')}
+                      </span>
+                    </div>
+
+                    <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          {t('Current')}
+                        </p>
+                        <p className="mt-1 text-xs font-semibold text-slate-700">
+                          {doctor.qualification || doctor.degree || '-'}
+                        </p>
+                        <p className="mt-0.5 break-all font-mono text-[11px] text-slate-500">
+                          {doctor.regNo || '-'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700">
+                          {t('Proposed')}
+                        </p>
+                        <p className="mt-1 text-xs font-semibold text-[#142D4E]">
+                          {doctor.pendingQualification || '-'}
+                        </p>
+                        <p className="mt-0.5 break-all font-mono text-[11px] text-amber-800">
+                          {doctor.pendingCouncilRegNo || '-'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      {doctor.pendingQualificationDocAvailable ? (
+                        <button
+                          type="button"
+                          onClick={() => void openUpgradeDocs(doctor)}
+                          className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-[#16A6A1] hover:text-[#16A6A1]"
+                        >
+                          {t('View Upgrade Certificate')}
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">
+                          {t('No certificate file attached.')}
+                        </span>
+                      )}
+                      <div className="ml-auto flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={upgradeBusyId === doctor.id}
+                          onClick={() => void decideUpgrade(doctor, 'APPROVE')}
+                          className="rounded-lg bg-[#16A6A1] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#128A86] disabled:opacity-60"
+                        >
+                          {upgradeBusyId === doctor.id ? t('Saving...') : t('Approve Upgrade')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={upgradeBusyId === doctor.id}
+                          onClick={() => void decideUpgrade(doctor, 'REJECT')}
+                          className="rounded-lg bg-red-100 px-3 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-200 disabled:opacity-60"
+                        >
+                          {t('Reject Upgrade')}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
@@ -1634,6 +2037,56 @@ const AdminPortal = () => {
         </section>
       )}
 
+      {tab === 'clinics' && (
+        <section className="space-y-6">
+          <div>
+            <h2 className="text-2xl font-bold text-[#142D4E]">{t('Clinics')}</h2>
+            <p className="text-sm text-slate-500">{t('Search clinics and hospital hubs, review subscription tier, and suspend or activate access.')}</p>
+          </div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
+            <div className="relative">
+              <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                value={clinicSearch}
+                onChange={(e) => setClinicSearch(e.target.value)}
+                placeholder={t('Search clinics or hubs')}
+                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-[#142D4E] outline-none focus:border-[#16A6A1] focus:ring-2 focus:ring-[#16A6A1]/15"
+              />
+            </div>
+            <div className="mt-4 space-y-3">
+              {filteredClinics.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">{t('No clinics match this search.')}</p>
+              ) : filteredClinics.map((clinic) => (
+                <div key={clinic.id} className="rounded-2xl border border-slate-200 p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="flex items-center gap-2 text-sm font-bold text-[#142D4E]">
+                        <Building2 size={16} className="shrink-0 text-[#0F766E]" />
+                        <span className="truncate">{clinic.name}</span>
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">{clinic.doctor} · {clinic.city}</p>
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-600">{t(clinic.tier as TranslationKey)}</span>
+                        <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${clinic.status === 'Active' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>
+                          {t(clinic.status as TranslationKey)}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => toggleClinicStatus(clinic.id)}
+                      className={`min-h-[40px] rounded-xl px-3 py-2 text-xs font-bold transition-colors ${clinic.status === 'Active' ? 'bg-red-100 text-red-700 hover:bg-red-200' : 'bg-emerald-600 text-white hover:bg-emerald-700'}`}
+                    >
+                      {clinic.status === 'Active' ? t('Suspend Clinic') : t('Activate Clinic')}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
       {tab === 'refunds' && (
         <section className="space-y-6">
           <div>
@@ -2076,6 +2529,262 @@ const AdminPortal = () => {
                 
                 {t("Close")}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {upgradeDocsDoctor && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('View Upgrade Certificate')}
+        >
+          <div className="mx-3 max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-xl font-bold text-[#142D4E]">
+                  {t('Qualification Upgrade Request')}
+                </h3>
+                <p className="mt-1 text-sm font-medium text-slate-600">
+                  {upgradeDocsDoctor.name} • {t(upgradeDocsDoctor.system as TranslationKey)} •{' '}
+                  {upgradeDocsDoctor.degree}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeUpgradeDocs}
+                aria-label={t('Close')}
+                className="rounded-lg border border-slate-200 px-2.5 py-1 text-sm font-semibold text-slate-500 hover:bg-slate-50"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="mt-4 grid gap-2 sm:grid-cols-2">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {t('Current')}
+                </p>
+                <p className="mt-1 text-xs font-semibold text-slate-700">
+                  {upgradeDocsDoctor.qualification || upgradeDocsDoctor.degree || '-'}
+                </p>
+                <p className="mt-0.5 break-all font-mono text-[11px] text-slate-500">
+                  {upgradeDocsDoctor.regNo || '-'}
+                </p>
+              </div>
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700">
+                  {t('Proposed')}
+                </p>
+                <p className="mt-1 text-xs font-semibold text-[#142D4E]">
+                  {upgradeDocsDoctor.pendingQualification || '-'}
+                </p>
+                <p className="mt-0.5 break-all font-mono text-[11px] text-amber-800">
+                  {upgradeDocsDoctor.pendingCouncilRegNo || '-'}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-slate-200 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-[#142D4E]">
+                  {t('View Upgrade Certificate')}
+                </h4>
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-500">
+                  {t('Watermarked verification copy')}
+                </span>
+              </div>
+
+              {upgradeDocsDoctor.pendingQualificationDocUrl ? (
+                upgradePreviewLoading ? (
+                  <p className="mt-3 text-sm text-slate-500">
+                    {t('Loading certificate preview...')}
+                  </p>
+                ) : upgradePreviewError ? (
+                  <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                    {upgradePreviewError}
+                  </p>
+                ) : upgradePreviewUrl ? (
+                  upgradePreviewIsPdf ? (
+                    <iframe
+                      src={upgradePreviewUrl}
+                      title={t('View Upgrade Certificate')}
+                      className="mt-3 h-80 w-full rounded-lg border border-slate-200"
+                    />
+                  ) : (
+                    <img
+                      src={upgradePreviewUrl}
+                      alt={t('View Upgrade Certificate')}
+                      className="mt-3 max-h-80 w-full rounded-lg border border-slate-200 object-contain"
+                    />
+                  )
+                ) : null
+              ) : (
+                <p className="mt-3 text-sm text-slate-500">
+                  {t('No certificate file attached.')}
+                </p>
+              )}
+            </div>
+
+            <p className="mt-4 rounded-xl bg-[#F3F6FA] p-3 text-xs text-slate-500">
+              {t('Old records remain active until Super Admin approves.')}
+            </p>
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={closeUpgradeDocs}
+                className="min-h-[40px] rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600 transition-colors hover:bg-slate-50"
+              >
+                {t('Close')}
+              </button>
+              <button
+                type="button"
+                disabled={upgradeBusyId === upgradeDocsDoctor.id}
+                onClick={() => void decideUpgrade(upgradeDocsDoctor, 'REJECT')}
+                className="min-h-[40px] rounded-xl bg-red-100 px-4 py-2 text-sm font-semibold text-red-600 transition-colors hover:bg-red-200 disabled:opacity-60"
+              >
+                {t('Reject Upgrade')}
+              </button>
+              <button
+                type="button"
+                disabled={upgradeBusyId === upgradeDocsDoctor.id}
+                onClick={() => void decideUpgrade(upgradeDocsDoctor, 'APPROVE')}
+                className="min-h-[40px] rounded-xl bg-[#16A6A1] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#128A86] disabled:opacity-60"
+              >
+                {upgradeBusyId === upgradeDocsDoctor.id
+                  ? t('Saving...')
+                  : t('Approve Upgrade')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {profileDrawerOpen && (
+        <div className="fixed inset-0 z-[90] md:hidden">
+          <button type="button" aria-label={t('Dismiss')} onClick={() => setProfileDrawerOpen(false)} className="absolute inset-0 h-full w-full bg-[#142D4E]/50 backdrop-blur-[2px]" />
+          <aside role="dialog" aria-modal="true" aria-label={t('Command Center Controls')} className="absolute inset-y-0 right-0 flex w-full max-w-sm flex-col overflow-y-auto bg-[#F8FAFC] shadow-2xl">
+            <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-100 bg-white px-4 py-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#16A6A1]">{t('COMMAND CENTER')}</p>
+                <h2 className="truncate text-base font-bold text-[#142D4E]">{t('Command Center Controls')}</h2>
+              </div>
+              <button type="button" onClick={() => setProfileDrawerOpen(false)} aria-label={t('Dismiss')} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-slate-200 text-slate-500 hover:bg-slate-50">
+                <X size={18} />
+              </button>
+            </div>
+            <div className="flex-1 space-y-4 overflow-y-auto p-4 pb-8">
+              <div className="rounded-2xl border border-slate-200 bg-white p-4">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#142D4E] text-sm font-black text-white">SA</span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#142D4E]">{t('Platform Owner')}</p>
+                    <p className="text-xs text-slate-500">{t('Super Admin')}</p>
+                  </div>
+                </div>
+                <div className="mt-4 flex items-center justify-between gap-3 rounded-xl bg-emerald-50 px-3 py-2">
+                  <span className="text-xs font-semibold text-emerald-800">{t('SHA-256 Rx Ledger Active')}</span>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    {t('Active')}
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white p-4">
+                <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                  <Languages size={15} />
+                  {t('Language')}
+                </p>
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  {ADMIN_LANGUAGE_OPTIONS.map((option) => {
+                    const active = lang === option.value
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        onClick={() => setLang(option.value)}
+                        aria-pressed={active}
+                        className={`flex min-h-[48px] flex-col items-center justify-center rounded-xl border px-2 py-1.5 text-xs transition-colors ${
+                          active ? 'border-[#0F766E] bg-[#0F766E] font-bold text-white' : 'border-slate-200 bg-slate-50 font-semibold text-slate-600 hover:border-[#0F766E]/40'
+                        }`}
+                      >
+                        <span>{option.short}</span>
+                        <span className={`mt-0.5 text-[10px] font-medium ${active ? 'text-white/85' : 'text-slate-400'}`}>{option.label}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => { setProfileDrawerOpen(false); window.location.assign('/') }}
+                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 text-sm font-bold text-red-700 transition-colors hover:bg-red-100"
+              >
+                <LogOut size={16} />
+                {t('Sign Out')}
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {scanOpen && (
+        <div role="dialog" aria-modal="true" aria-label={t('Audit QR')} className="fixed inset-0 z-[110] flex items-end justify-center bg-[#0B1F36]/70 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="flex max-h-[94vh] w-full max-w-md flex-col overflow-y-auto rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl">
+            <div className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-slate-100 bg-white px-4 pb-3 pt-4">
+              <div className="min-w-0">
+                <p className="flex items-center gap-1.5 text-sm font-bold text-[#142D4E]"><QrCode size={16} className="text-[#0F766E]" />{t('Audit QR')}</p>
+                <p className="mt-1 text-xs leading-snug text-slate-500">{t('Audit GRX-RX SHA-256 prescriptions, GRX-EMER 4-hour access QRs, and clinic standee QRs.')}</p>
+              </div>
+              <button type="button" onClick={closeAdminScanner} aria-label={t('Dismiss')} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-slate-200 text-slate-500 hover:bg-slate-50"><X size={18} /></button>
+            </div>
+            <div className="space-y-4 p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <div className="relative h-56 overflow-hidden rounded-2xl border border-slate-200 bg-[#0B1F36]">
+                <video ref={scanVideoRef} autoPlay playsInline muted className="h-full w-full object-cover" />
+                {!scanCameraLive && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0B1F36]/85 px-4 text-center text-white">
+                    <Camera size={24} className="text-amber-300" />
+                    <p className="max-w-xs text-xs leading-relaxed text-slate-200">{scanCameraError || t('Starting camera...')}</p>
+                  </div>
+                )}
+                {scanCameraLive && (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <div className="h-36 w-36 rounded-2xl border-2 border-white/90 shadow-[0_0_0_9999px_rgba(11,31,54,0.35)]" />
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+                <label htmlFor="admin-scan-code" className="text-xs font-bold text-slate-700">{t('Enter QR code manually')}</label>
+                <div className="mt-2 flex gap-2">
+                  <input id="admin-scan-code" value={scanInput} onChange={(e) => setScanInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); evaluateAdminScan(scanInput) } }} placeholder={t('GRX-RX / GRX-EMER / clinic QR')} className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-sm text-[#142D4E] outline-none focus:border-[#0F766E]" />
+                  <button type="button" onClick={() => evaluateAdminScan(scanInput)} className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-[#0F766E] px-4 text-sm font-bold text-white hover:bg-[#0B5F59]"><ScanLine size={16} />{t('Audit')}</button>
+                </div>
+              </div>
+
+              {scanResult && (
+                <div className={`rounded-2xl border p-4 ${scanResult.ok ? 'border-emerald-200 bg-emerald-50/60' : 'border-amber-200 bg-amber-50/60'}`}>
+                  <div className="flex items-start gap-3">
+                    <span className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${scanResult.ok ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                      {scanResult.ok ? <Check size={18} /> : <ShieldCheck size={18} />}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#142D4E]">{scanResult.title}</p>
+                      {scanResult.code && <p className="mt-0.5 break-all font-mono text-[11px] text-slate-500">{scanResult.code}</p>}
+                      <p className="mt-2 text-xs leading-relaxed text-slate-600">{scanResult.detail}</p>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2 text-[10px] font-semibold">
+                    <span className="rounded-full bg-white px-2.5 py-1 text-slate-600">GRX-RX SHA-256</span>
+                    <span className="rounded-full bg-white px-2.5 py-1 text-slate-600">GRX-EMER 4-hour</span>
+                    <span className="rounded-full bg-white px-2.5 py-1 text-slate-600">{t('Clinic standee QR')}</span>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

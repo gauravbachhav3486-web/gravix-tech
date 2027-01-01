@@ -12,6 +12,7 @@ import {
 } from '../lib/clinicClaims'
 import {
   demoLogin,
+  joinClinicStaff,
   loginUser,
   registerUser,
   requestMobileOtp,
@@ -34,18 +35,37 @@ const DEMO_PERSONAS = [
   { label: 'Super Admin', email: 'admin@demo.gravix', role: 'SUPER_ADMIN' },
 ]
 
+type AuthRole = 'PATIENT' | 'DOCTOR' | 'RECEPTIONIST'
+
+const normalizeInviteCodeInput = (raw: string): string => {
+  const cleaned = raw.toUpperCase().replace(/[^A-Z0-9]/g, '')
+  if (!cleaned) return ''
+  if (/^\d{1,6}$/.test(cleaned)) return `GRX-${cleaned}`
+  if (cleaned.startsWith('GRX')) {
+    return `GRX-${cleaned.slice(3).replace(/\D/g, '').slice(0, 6)}`
+  }
+  return cleaned.slice(0, 12)
+}
+
 const AuthPage = ({ onAuthenticated }: AuthPageProps) => {
   const routerLocation = useLocation()
+  const authParams = new URLSearchParams(routerLocation.search)
+  const inviteLinkCode = authParams.get('code')?.trim() || ''
+  const inviteLinkRole = (authParams.get('role') || '').trim().toUpperCase()
+  const isInviteEntry =
+    inviteLinkRole === 'RECEPTIONIST' ||
+    inviteLinkRole === 'CLINIC_STAFF' ||
+    Boolean(inviteLinkCode)
   const [claimDraft] = useState(() => loadClinicClaimDraft())
   const isClaimFlow =
     routerLocation.pathname === '/doctor-signup' ||
-    new URLSearchParams(routerLocation.search).get('claim') === '1'
+    authParams.get('claim') === '1'
   const activeClaim = isClaimFlow ? claimDraft : null
   const [mode, setMode] = useState<'login' | 'register' | 'otp'>(() =>
     isClaimFlow ? 'register' : 'otp'
   )
-  const [role, setRole] = useState<'PATIENT' | 'DOCTOR'>(() =>
-    isClaimFlow ? 'DOCTOR' : 'PATIENT'
+  const [role, setRole] = useState<AuthRole>(() =>
+    isClaimFlow ? 'DOCTOR' : isInviteEntry ? 'RECEPTIONIST' : 'PATIENT'
   )
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -71,6 +91,11 @@ const AuthPage = ({ onAuthenticated }: AuthPageProps) => {
   )
   const [otpPhone, setOtpPhone] = useState('')
   const [otpCode, setOtpCode] = useState('')
+  const [inviteCode, setInviteCode] = useState(() =>
+    inviteLinkCode ? normalizeInviteCodeInput(inviteLinkCode) : ''
+  )
+  const [staffPhone, setStaffPhone] = useState('')
+  const [staffPassword, setStaffPassword] = useState('')
   const [demoOtpHint, setDemoOtpHint] = useState<string | null>(null)
   const [otpSent, setOtpSent] = useState(false)
   const [cooldown, setCooldown] = useState(0)
@@ -83,6 +108,15 @@ const AuthPage = ({ onAuthenticated }: AuthPageProps) => {
     const timer = window.setTimeout(() => setCooldown((value) => value - 1), 1000)
     return () => window.clearTimeout(timer)
   }, [cooldown])
+
+  useEffect(() => {
+    if (!isInviteEntry) return
+    setRole('RECEPTIONIST')
+    setMode('login')
+    if (inviteLinkCode) {
+      setInviteCode(normalizeInviteCodeInput(inviteLinkCode))
+    }
+  }, [inviteLinkCode, inviteLinkRole, isInviteEntry])
 
   const resetAuthState = () => {
     setError('')
@@ -109,28 +143,41 @@ const AuthPage = ({ onAuthenticated }: AuthPageProps) => {
 
   const handleRegister = async (e: FormEvent) => {
     e.preventDefault()
-    if (submitting) return
+    if (submitting || role === 'RECEPTIONIST') return
+    const registrationRole = role
     setError('')
     setSubmitting(true)
     try {
       const user = await registerUser({
         email,
         password,
-        role,
+        role: registrationRole,
         full_name: fullName,
-        medical_system: role === 'DOCTOR' ? medicalSystem : undefined,
-        specialty: role === 'DOCTOR' ? specialty : undefined,
-        council_reg_no: role === 'DOCTOR' ? councilRegNo : undefined,
-        clinic_name: role === 'DOCTOR' ? clinicName.trim() || undefined : undefined,
-        address: role === 'DOCTOR' ? clinicAddress.trim() || undefined : undefined,
-        state: role === 'DOCTOR' ? clinicLocation.state || undefined : undefined,
-        district: role === 'DOCTOR' ? clinicLocation.district.trim() || undefined : undefined,
-        taluka: role === 'DOCTOR' ? clinicLocation.taluka.trim() || undefined : undefined,
-        city: role === 'DOCTOR' ? clinicLocation.city.trim() || undefined : undefined,
+        medical_system: registrationRole === 'DOCTOR' ? medicalSystem : undefined,
+        specialty: registrationRole === 'DOCTOR' ? specialty : undefined,
+        council_reg_no: registrationRole === 'DOCTOR' ? councilRegNo : undefined,
+        clinic_name:
+          registrationRole === 'DOCTOR' ? clinicName.trim() || undefined : undefined,
+        address:
+          registrationRole === 'DOCTOR' ? clinicAddress.trim() || undefined : undefined,
+        state:
+          registrationRole === 'DOCTOR' ? clinicLocation.state || undefined : undefined,
+        district:
+          registrationRole === 'DOCTOR'
+            ? clinicLocation.district.trim() || undefined
+            : undefined,
+        taluka:
+          registrationRole === 'DOCTOR'
+            ? clinicLocation.taluka.trim() || undefined
+            : undefined,
+        city:
+          registrationRole === 'DOCTOR' ? clinicLocation.city.trim() || undefined : undefined,
         google_maps_url:
-          role === 'DOCTOR' ? clinicGoogleMapsUrl.trim() || undefined : undefined,
+          registrationRole === 'DOCTOR'
+            ? clinicGoogleMapsUrl.trim() || undefined
+            : undefined,
       })
-      if (isClaimFlow && role === 'DOCTOR') clearClinicClaimDraft()
+      if (isClaimFlow && registrationRole === 'DOCTOR') clearClinicClaimDraft()
       onAuthenticated(user)
     } catch (err: any) {
       setError(err?.message || 'Registration failed.')
@@ -211,6 +258,49 @@ const AuthPage = ({ onAuthenticated }: AuthPageProps) => {
     resetAuthState()
   }
 
+  const selectRole = (next: AuthRole) => {
+    setRole(next)
+    setError('')
+    resetAuthState()
+    if (next === 'RECEPTIONIST') {
+      setMode('login')
+    } else if (next === 'DOCTOR' && mode === 'otp') {
+      setMode('login')
+    }
+  }
+
+  const handleStaffJoin = async (e: FormEvent) => {
+    e.preventDefault()
+    if (submitting) return
+    const normalizedCode = normalizeInviteCodeInput(inviteCode)
+    if (!/^GRX-\d{4,6}$/.test(normalizedCode)) {
+      setError('Enter a valid clinic invite code, e.g. GRX-8492.')
+      return
+    }
+    if (!/^[6-9]\d{9}$/.test(staffPhone)) {
+      setError('Enter a valid 10-digit Indian mobile number.')
+      return
+    }
+    if (staffPassword.length < 6) {
+      setError('Password must be at least 6 characters.')
+      return
+    }
+    setError('')
+    setSubmitting(true)
+    try {
+      const user = await joinClinicStaff({
+        invite_code: normalizedCode,
+        phone: staffPhone,
+        password: staffPassword,
+      })
+      onAuthenticated(user)
+    } catch (err: any) {
+      setError(err?.message || 'Could not join the clinic front desk.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   return (
     <div
       lang={lang}
@@ -228,36 +318,84 @@ const AuthPage = ({ onAuthenticated }: AuthPageProps) => {
           <LanguageSwitcher />
         </div>
 
-        <div className="flex bg-[#F3F6FA] p-1 rounded-2xl mb-6">
-          <button
-            type="button"
-            onClick={() => switchMode('otp')}
-            className={`flex-1 py-2.5 text-xs font-semibold rounded-xl transition-all ${
-              mode === 'otp' ? 'bg-[#142D4E] text-white shadow-sm' : 'text-slate-600 hover:text-[#142D4E]'
-            }`}
-          >
-            
-            {t("Mobile + OTP")}
-          </button>
-          <button
-            type="button"
-            onClick={() => switchMode('login')}
-            className={`flex-1 py-2.5 text-xs font-semibold rounded-xl transition-all ${
-              mode === 'login' ? 'bg-[#142D4E] text-white shadow-sm' : 'text-slate-600 hover:text-[#142D4E]'
-            }`}
-          >
-            {t('auth.signIn')}
-          </button>
-          <button
-            type="button"
-            onClick={() => switchMode('register')}
-            className={`flex-1 py-2.5 text-xs font-semibold rounded-xl transition-all ${
-              mode === 'register' ? 'bg-[#142D4E] text-white shadow-sm' : 'text-slate-600 hover:text-[#142D4E]'
-            }`}
-          >
-            {t('auth.createAccount')}
-          </button>
+        <div className="mb-4">
+          <p className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+            {t('Account Role')}
+          </p>
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => selectRole('PATIENT')}
+              className={`rounded-xl border px-2 py-2 text-xs font-semibold transition-all ${
+                role === 'PATIENT'
+                  ? 'border-[#16A6A1] bg-[#16A6A1]/10 text-[#142D4E]'
+                  : 'border-slate-200 text-slate-600 hover:border-slate-300'
+              }`}
+            >
+              {t('Patient')}
+            </button>
+            <button
+              type="button"
+              onClick={() => selectRole('DOCTOR')}
+              className={`rounded-xl border px-2 py-2 text-xs font-semibold transition-all ${
+                role === 'DOCTOR'
+                  ? 'border-[#16A6A1] bg-[#16A6A1]/10 text-[#142D4E]'
+                  : 'border-slate-200 text-slate-600 hover:border-slate-300'
+              }`}
+            >
+              {t('Doctor')}
+            </button>
+            <button
+              type="button"
+              onClick={() => selectRole('RECEPTIONIST')}
+              className={`rounded-xl border px-2 py-2 text-xs font-semibold leading-tight transition-all ${
+                role === 'RECEPTIONIST'
+                  ? 'border-[#16A6A1] bg-[#16A6A1]/10 text-[#142D4E]'
+                  : 'border-slate-200 text-slate-600 hover:border-slate-300'
+              }`}
+            >
+              {t('Clinic Staff / Receptionist')}
+            </button>
+          </div>
         </div>
+
+        {role !== 'RECEPTIONIST' && (
+          <div
+            className={`grid gap-1 rounded-2xl bg-[#F3F6FA] p-1 mb-6 ${
+              role === 'PATIENT' ? 'grid-cols-3' : 'grid-cols-2'
+            }`}
+          >
+            {role === 'PATIENT' && (
+              <button
+                type="button"
+                onClick={() => switchMode('otp')}
+                className={`py-2.5 text-xs font-semibold rounded-xl transition-all ${
+                  mode === 'otp' ? 'bg-[#142D4E] text-white shadow-sm' : 'text-slate-600 hover:text-[#142D4E]'
+                }`}
+              >
+                {t("Mobile + OTP")}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => switchMode('login')}
+              className={`py-2.5 text-xs font-semibold rounded-xl transition-all ${
+                mode === 'login' ? 'bg-[#142D4E] text-white shadow-sm' : 'text-slate-600 hover:text-[#142D4E]'
+              }`}
+            >
+              {t('auth.signIn')}
+            </button>
+            <button
+              type="button"
+              onClick={() => switchMode('register')}
+              className={`py-2.5 text-xs font-semibold rounded-xl transition-all ${
+                mode === 'register' ? 'bg-[#142D4E] text-white shadow-sm' : 'text-slate-600 hover:text-[#142D4E]'
+              }`}
+            >
+              {t('auth.createAccount')}
+            </button>
+          </div>
+        )}
 
         {error && (
           <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-700">
@@ -265,7 +403,102 @@ const AuthPage = ({ onAuthenticated }: AuthPageProps) => {
           </div>
         )}
 
-        {mode === 'login' ? (
+        {role === 'RECEPTIONIST' ? (
+          <form onSubmit={handleStaffJoin} className="space-y-4">
+            <div className="rounded-xl border border-[#16A6A1]/40 bg-[#16A6A1]/10 px-4 py-3">
+              <p className="text-xs font-bold text-[#0F766E]">
+                {t('Join with Clinic Invite')}
+              </p>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                {t('Enter the invite code shared by your doctor, verify your mobile number, and create a password.')}
+              </p>
+            </div>
+            <div>
+              <label
+                htmlFor="staff-invite-code"
+                className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
+              >
+                {t('Clinic Invite Code')}
+              </label>
+              <input
+                id="staff-invite-code"
+                type="text"
+                required
+                autoComplete="off"
+                maxLength={12}
+                value={inviteCode}
+                onChange={(event) =>
+                  setInviteCode(normalizeInviteCodeInput(event.target.value))
+                }
+                placeholder={t('GRX-8492')}
+                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm font-semibold tracking-[0.18em] focus:border-[#16A6A1] focus:outline-none"
+              />
+              <p className="mt-1.5 text-[11px] text-slate-500">
+                {t('Ask your doctor for the 6-digit Clinic Invite Code from Clinic & Hospital.')}
+              </p>
+            </div>
+            <div>
+              <label
+                htmlFor="staff-mobile-number"
+                className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
+              >
+                {t('Mobile Number')}
+              </label>
+              <div className="flex items-stretch overflow-hidden rounded-xl border border-slate-200 focus-within:border-[#16A6A1]">
+                <span className="flex items-center border-r border-slate-200 bg-[#F3F6FA] px-3 text-sm font-semibold text-[#142D4E]">
+                  +91
+                </span>
+                <input
+                  id="staff-mobile-number"
+                  type="tel"
+                  inputMode="numeric"
+                  autoComplete="tel-national"
+                  maxLength={10}
+                  required
+                  value={staffPhone}
+                  onChange={(event) =>
+                    setStaffPhone(
+                      event.target.value.replace(/\D/g, '').slice(0, 10)
+                    )
+                  }
+                  placeholder={t('10-digit mobile number')}
+                  className="w-full px-3.5 py-2.5 text-sm tracking-[0.15em] focus:outline-none"
+                />
+              </div>
+            </div>
+            <div>
+              <label
+                htmlFor="staff-password"
+                className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5"
+              >
+                {t('Password')}
+              </label>
+              <input
+                id="staff-password"
+                type="password"
+                required
+                minLength={6}
+                autoComplete="new-password"
+                value={staffPassword}
+                onChange={(event) => setStaffPassword(event.target.value)}
+                placeholder="••••••••••••"
+                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-[#16A6A1] focus:outline-none"
+              />
+              <p className="mt-1.5 text-[11px] text-slate-500">
+                {t('Use this mobile number and password to sign in on future visits.')}
+              </p>
+            </div>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full rounded-xl bg-[#16A6A1] py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#128A86] disabled:cursor-not-allowed disabled:bg-slate-300"
+            >
+              {submitting
+                ? t('Joining clinic…')
+                : t('Join Clinic Front Desk')}
+            </button>
+          </form>
+        ) : mode === 'login' ? (
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
@@ -305,35 +538,6 @@ const AuthPage = ({ onAuthenticated }: AuthPageProps) => {
           </form>
         ) : mode === 'register' ? (
           <form onSubmit={handleRegister} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
-                
-                {t("Account Role")}
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setRole('PATIENT')}
-                  className={`py-2 text-xs font-semibold rounded-xl border transition-all ${
-                    role === 'PATIENT' ? 'border-[#16A6A1] bg-[#16A6A1]/10 text-[#142D4E]' : 'border-slate-200 text-slate-600'
-                  }`}
-                >
-                  
-                  {t("Patient")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRole('DOCTOR')}
-                  className={`py-2 text-xs font-semibold rounded-xl border transition-all ${
-                    role === 'DOCTOR' ? 'border-[#16A6A1] bg-[#16A6A1]/10 text-[#142D4E]' : 'border-slate-200 text-slate-600'
-                  }`}
-                >
-                  
-                  {t("Doctor")}
-                </button>
-              </div>
-            </div>
-
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
                 

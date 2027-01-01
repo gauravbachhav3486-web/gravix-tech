@@ -5,15 +5,21 @@ import {
   Check,
   ChevronUp,
   ExternalLink,
+  HeartPulse,
   Languages,
   LogOut,
   MapPin,
   Monitor,
   Moon,
   RotateCcw,
+  ScanLine,
+  ShieldAlert,
+  Stethoscope,
   Sun,
   Bell,
+  Building2,
   Menu,
+  Users,
   X,
   Wifi,
   WifiOff,
@@ -66,14 +72,46 @@ export type PortalTab = {
   label: string
 }
 
+export type PortalBrand = {
+  name?: string
+  emblemUrl?: string | null
+  themeColor?: string
+  isGlobalDirectory?: boolean
+  hidePoweredBy?: boolean
+}
+
 type PortalLayoutProps = {
   activeTab: string
   setActiveTab: (tab: string) => void
   tabs: PortalTab[]
+  mobileTabs?: PortalTab[]
   role: string
   headerExtra?: ReactNode
   profileSwitcher?: ReactNode
+  brand?: PortalBrand
+  mobileProfileName?: string
+  mobileBrandName?: string
+  mobileBrandSubLabel?: string
+  mobileScanLabel?: string
+  onMobileProfileClick?: () => void
+  onProfileClick?: () => void
+  onMobileScanQr?: () => void
   children: ReactNode
+}
+
+const MOBILE_DOCK_ICONS: Record<string, typeof HeartPulse> = {
+  health: HeartPulse,
+  book: Stethoscope,
+  family: Users,
+  emergency: ShieldAlert,
+  queue: Users,
+  walkin: Users,
+  upi: HeartPulse,
+  doctors: Stethoscope,
+  overview: HeartPulse,
+  credentialing: ShieldAlert,
+  refunds: HeartPulse,
+  clinics: Building2,
 }
 
 type BeforeInstallPromptEvent = Event & {
@@ -499,14 +537,24 @@ const PortalLayout = ({
   activeTab,
   setActiveTab,
   tabs,
+  mobileTabs,
   role,
   headerExtra,
   profileSwitcher,
+  brand,
+  mobileProfileName,
+  mobileBrandName,
+  mobileBrandSubLabel,
+  mobileScanLabel,
+  onMobileProfileClick,
+  onProfileClick,
+  onMobileScanQr,
   children,
 }: PortalLayoutProps) => {
   const backendConnected = useBackendConnected()
   const { lang, t } = useLanguage()
   const demoRole = ROLE_TO_DEMO_ROLE[role] ?? 'PATIENT'
+  const cleanMobileHeader = demoRole === 'RECEPTIONIST' || demoRole === 'SUPER_ADMIN'
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
   const [backendNotifications, setBackendNotifications] = useState<PortalNotification[]>([])
@@ -517,6 +565,7 @@ const PortalLayout = ({
     () => mergeNotifications(backendNotifications, localNotifications),
     [backendNotifications, localNotifications]
   )
+  const resolvedMobileTabs = mobileTabs && mobileTabs.length > 0 ? mobileTabs : tabs
   const [readIds, setReadIds] = useState<string[]>(() => loadReadIds())
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false)
   const [theme, setTheme] = useState<ThemePreference>(() => getStoredTheme())
@@ -536,6 +585,7 @@ const PortalLayout = ({
     () => typeof navigator !== 'undefined' && !navigator.onLine
   )
   const notificationsRef = useRef<HTMLDivElement | null>(null)
+  const mobileNotificationsRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (!isMobileMenuOpen) return
@@ -673,7 +723,10 @@ const PortalLayout = ({
   useEffect(() => {
     if (!isNotificationsOpen) return
     const handlePointerDown = (event: MouseEvent) => {
-      if (notificationsRef.current && !notificationsRef.current.contains(event.target as Node)) {
+      const target = event.target as Node
+      const insideDesktop = notificationsRef.current?.contains(target) ?? false
+      const insideMobile = mobileNotificationsRef.current?.contains(target) ?? false
+      if (!insideDesktop && !insideMobile) {
         setIsNotificationsOpen(false)
       }
     }
@@ -801,6 +854,27 @@ const PortalLayout = ({
     currentUser?.clinic_name?.trim() ||
     (profileRole === 'DOCTOR' ? doctorClinicName ?? 'Patil Orthopaedic Clinic' : '')
   const activePortal = DEMO_ROLE_TO_PORTAL[profileRole]
+  const isGlobalDirectoryBrand = Boolean(brand?.isGlobalDirectory)
+  const brandName = isGlobalDirectoryBrand
+    ? brand?.name?.trim() || 'GRAVIX TECH'
+    : brand?.name?.trim() ||
+      (profileRole === 'PATIENT'
+        ? t('GRAVIX HEALTH')
+        : profileClinicName || t('Clinic Workspace'))
+  const brandThemeColor = brand?.themeColor || '#0F766E'
+  const brandInitials = getProfileInitials(brandName)
+  const resolvedMobileBrandName =
+    mobileBrandName?.trim() ||
+    (demoRole === 'SUPER_ADMIN' ? 'GRAVIX TECH' : brandName)
+  const resolvedMobileBrandSubLabel =
+    mobileBrandSubLabel?.trim() ||
+    (demoRole === 'SUPER_ADMIN'
+      ? t('COMMAND CENTER')
+      : !isGlobalDirectoryBrand && !brand?.hidePoweredBy
+        ? t('Powered by GRAVIX TECH')
+        : '')
+  const mobileProfileLabel = mobileProfileName?.trim() || displayName
+  const handleMobileProfileOpen = onMobileProfileClick ?? onProfileClick
 
   const renderProfileMenu = (id: string, onNavigate?: () => void) => (
     <ProfileMenu
@@ -831,7 +905,9 @@ const PortalLayout = ({
       {toast && (
         <aside
           aria-label={t('Notification')}
-          className="fixed bottom-5 right-5 z-[100] max-w-sm rounded-2xl bg-[#142D4E] px-4 py-3 text-xs font-semibold text-white shadow-2xl"
+          className={`fixed right-4 z-[100] max-w-sm rounded-2xl bg-[#142D4E] px-4 py-3 text-xs font-semibold text-white shadow-2xl md:bottom-5 md:right-5 ${
+            cleanMobileHeader ? 'bottom-24' : 'bottom-5'
+          }`}
         >
           {toast}
         </aside>
@@ -877,97 +953,199 @@ const PortalLayout = ({
 
         {/* Mobile Header & Drawer */}
         <div className="flex-1 h-screen flex flex-col overflow-hidden">
-          <header className="sticky top-0 z-40 flex h-16 items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur sm:px-6 md:hidden">
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setIsMobileMenuOpen(true)}
-                aria-controls="mobile-drawer"
-                aria-expanded={isMobileMenuOpen}
-                aria-label={t('Open navigation menu')}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50"
-              >
-                <Menu size={20} />
-              </button>
-              <Link to="/" className="flex items-center gap-2">
-                    <GravixLogo variant="dark" size="sm" width={28} height={28} />
-                <span className="text-sm font-bold tracking-wider text-[#142D4E]">GRAVIX TECH</span>
-              </Link>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {headerExtra}
-              <div className="relative">
-                <label className="sr-only" htmlFor="demo-role-switcher-mobile">Demo role</label>
-                <select
-                  id="demo-role-switcher-mobile"
-                  value={profileRole}
-                  onChange={(e) => handleDemoRoleChange(e.target.value)}
-                  className="h-9 max-w-[8.5rem] rounded-xl border border-slate-200 bg-white px-2 pr-7 text-[11px] font-semibold text-slate-700 outline-none transition hover:bg-slate-50 focus:border-[#16A6A1]"
-                  aria-label="Demo role"
-                >
-                  {DEMO_PORTALS.map((portal) => (
-                    <option key={portal.role} value={portal.role}>
-                      {t(portal.labelKey)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div ref={notificationsRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setIsNotificationsOpen((value) => !value)}
-                  aria-expanded={isNotificationsOpen}
-                  aria-controls="mobile-notifications"
-                  aria-label={t('notification.heading')}
-                  className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50"
-                >
-                  <Bell size={18} />
-                  {unreadCount > 0 && (
-                    <span className="absolute -right-1 -top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white shadow-sm">
-                      {unreadCount}
+          {cleanMobileHeader ? (
+            <header className="sticky top-0 z-40 flex h-16 items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-4 backdrop-blur md:hidden">
+              <Link to="/" className="flex min-w-0 items-center gap-2.5">
+                {brand?.emblemUrl ? (
+                  <img
+                    src={brand.emblemUrl}
+                    alt=""
+                    className="h-10 w-10 shrink-0 rounded-xl border border-slate-200 object-cover"
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-xs font-black text-white shadow-sm"
+                    style={{ backgroundColor: brandThemeColor }}
+                  >
+                    {brandInitials}
+                  </span>
+                )}
+                <span className="min-w-0 leading-tight">
+                  <span className="block truncate text-sm font-extrabold tracking-tight text-[#142D4E]">
+                    {resolvedMobileBrandName}
+                  </span>
+                  {resolvedMobileBrandSubLabel && (
+                    <span className="mt-0.5 block truncate text-[9px] font-bold uppercase tracking-[0.14em] text-slate-400">
+                      {resolvedMobileBrandSubLabel}
                     </span>
                   )}
-                </button>
+                </span>
+              </Link>
 
-                {isNotificationsOpen && (
-                  <div
-                    id="mobile-notifications"
-                    role="dialog"
+              <div className="flex shrink-0 items-center gap-1.5">
+                <div ref={mobileNotificationsRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setIsNotificationsOpen((value) => !value)}
+                    aria-expanded={isNotificationsOpen}
+                    aria-controls="mobile-notifications"
                     aria-label={t('notification.heading')}
-                    className="absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl sm:w-96"
+                    className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50"
                   >
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-                      <h3 className="text-xs font-bold uppercase tracking-wider text-[#142D4E]">
-                        {t('notification.heading')}
-                      </h3>
-                      {unreadCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={handleMarkAllRead}
-                          className="text-[11px] font-semibold text-[#16A6A1] hover:underline"
-                        >
-                          {t('Mark all as read')}
-                        </button>
-                      )}
+                    <Bell size={18} />
+                    {unreadCount > 0 && (
+                      <span className="absolute -right-1 -top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white shadow-sm">
+                        {unreadCount}
+                      </span>
+                    )}
+                  </button>
+
+                  {isNotificationsOpen && (
+                    <div
+                      id="mobile-notifications"
+                      role="dialog"
+                      aria-label={t('notification.heading')}
+                      className="absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl sm:w-96"
+                    >
+                      <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#142D4E]">
+                          {t('notification.heading')}
+                        </h3>
+                        {unreadCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleMarkAllRead}
+                            className="text-[11px] font-semibold text-[#16A6A1] hover:underline"
+                          >
+                            {t('Mark all as read')}
+                          </button>
+                        )}
+                      </div>
+                      <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                        {notifications.length === 0 ? (
+                          <p className="py-6 text-center text-xs text-slate-400">
+                            {t('No notifications for this role')}
+                          </p>
+                        ) : (
+                          notifications.map(renderNotificationItem)
+                        )}
+                      </div>
                     </div>
-                    <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
-                      {notifications.length === 0 ? (
-                        <p className="py-6 text-center text-xs text-slate-400">
-                          {t('No notifications for this role')}
-                        </p>
-                      ) : (
-                        notifications.map(renderNotificationItem)
-                      )}
-                    </div>
-                  </div>
+                  )}
+                </div>
+
+                {handleMobileProfileOpen && (
+                  <button
+                    type="button"
+                    onClick={handleMobileProfileOpen}
+                    aria-label={`${mobileProfileLabel} — ${t('Account')}`}
+                    title={mobileProfileLabel}
+                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xs font-black text-white shadow-sm ring-2 ring-white"
+                    style={{ backgroundColor: brandThemeColor }}
+                  >
+                    {getProfileInitials(mobileProfileLabel)}
+                  </button>
                 )}
               </div>
-            </div>
-          </header>
+            </header>
+          ) : (
+            <header className="sticky top-0 z-40 flex h-16 items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur sm:px-6 md:hidden">
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setIsMobileMenuOpen(true)}
+                  aria-controls="mobile-drawer"
+                  aria-expanded={isMobileMenuOpen}
+                  aria-label={t('Open navigation menu')}
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50"
+                >
+                  <Menu size={20} />
+                </button>
+                <Link to="/" className="flex items-center gap-2">
+                  <GravixLogo variant="dark" size="sm" width={28} height={28} />
+                  <span className="text-sm font-bold tracking-wider text-[#142D4E]">
+                    GRAVIX TECH
+                  </span>
+                </Link>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {headerExtra}
+                <div className="relative">
+                  <label className="sr-only" htmlFor="demo-role-switcher-mobile">
+                    Demo role
+                  </label>
+                  <select
+                    id="demo-role-switcher-mobile"
+                    value={profileRole}
+                    onChange={(e) => handleDemoRoleChange(e.target.value)}
+                    className="h-9 max-w-[8.5rem] rounded-xl border border-slate-200 bg-white px-2 pr-7 text-[11px] font-semibold text-slate-700 outline-none transition hover:bg-slate-50 focus:border-[#16A6A1]"
+                    aria-label="Demo role"
+                  >
+                    {DEMO_PORTALS.map((portal) => (
+                      <option key={portal.role} value={portal.role}>
+                        {t(portal.labelKey)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div ref={mobileNotificationsRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setIsNotificationsOpen((value) => !value)}
+                    aria-expanded={isNotificationsOpen}
+                    aria-controls="mobile-notifications"
+                    aria-label={t('notification.heading')}
+                    className="relative inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50"
+                  >
+                    <Bell size={18} />
+                    {unreadCount > 0 && (
+                      <span className="absolute -right-1 -top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white shadow-sm">
+                        {unreadCount}
+                      </span>
+                    )}
+                  </button>
+
+                  {isNotificationsOpen && (
+                    <div
+                      id="mobile-notifications"
+                      role="dialog"
+                      aria-label={t('notification.heading')}
+                      className="absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl sm:w-96"
+                    >
+                      <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#142D4E]">
+                          {t('notification.heading')}
+                        </h3>
+                        {unreadCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleMarkAllRead}
+                            className="text-[11px] font-semibold text-[#16A6A1] hover:underline"
+                          >
+                            {t('Mark all as read')}
+                          </button>
+                        )}
+                      </div>
+                      <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                        {notifications.length === 0 ? (
+                          <p className="py-6 text-center text-xs text-slate-400">
+                            {t('No notifications for this role')}
+                          </p>
+                        ) : (
+                          notifications.map(renderNotificationItem)
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </header>
+          )}
 
           {/* Mobile Drawer */}
-          {isMobileMenuOpen && (
+          {!cleanMobileHeader && isMobileMenuOpen && (
             <div className="fixed inset-0 z-50 flex md:hidden">
               <div
                 className="fixed inset-0 bg-black/50 backdrop-blur-sm transition-opacity"
@@ -1128,7 +1306,70 @@ const PortalLayout = ({
             </div>
           </div>
 
-          <main className="flex-1 overflow-y-auto px-6 py-6">
+          {cleanMobileHeader && onMobileScanQr && resolvedMobileTabs.length > 0 && (
+            <nav
+              aria-label={t('Mobile portal tabs')}
+              className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+            >
+              <div className="mx-auto grid max-w-md grid-cols-5 items-end px-2 pb-1.5 pt-1.5">
+                {resolvedMobileTabs.slice(0, 2).map((tab) => {
+                  const Icon = MOBILE_DOCK_ICONS[tab.key] ?? HeartPulse
+                  const active = tab.key === activeTab
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => handleSelectTab(tab.key)}
+                      aria-current={active ? 'page' : undefined}
+                      className={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-semibold transition-colors ${
+                        active ? 'bg-[#0F766E]/10 text-[#0F766E]' : 'text-slate-500'
+                      }`}
+                    >
+                      <Icon size={19} aria-hidden="true" />
+                      <span className="w-full truncate text-center">{t(tab.label as TranslationKey)}</span>
+                    </button>
+                  )
+                })}
+                <div className="flex flex-col items-center">
+                  <button
+                    type="button"
+                    onClick={onMobileScanQr}
+                    aria-label={t((mobileScanLabel || 'SCAN QR') as TranslationKey)}
+                    className="-mt-5 inline-flex h-14 w-14 items-center justify-center rounded-full bg-[#0F766E] text-white shadow-[0_10px_24px_rgba(15,118,110,0.35)] ring-4 ring-white"
+                  >
+                    <ScanLine size={24} aria-hidden="true" />
+                  </button>
+                  <span className="mt-0.5 text-[10px] font-bold text-[#0F766E]">
+                    {t((mobileScanLabel || 'SCAN QR') as TranslationKey)}
+                  </span>
+                </div>
+                {resolvedMobileTabs.slice(2, 4).map((tab) => {
+                  const Icon = MOBILE_DOCK_ICONS[tab.key] ?? HeartPulse
+                  const active = tab.key === activeTab
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => handleSelectTab(tab.key)}
+                      aria-current={active ? 'page' : undefined}
+                      className={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-semibold transition-colors ${
+                        active ? 'bg-[#0F766E]/10 text-[#0F766E]' : 'text-slate-500'
+                      }`}
+                    >
+                      <Icon size={19} aria-hidden="true" />
+                      <span className="w-full truncate text-center">{t(tab.label as TranslationKey)}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </nav>
+          )}
+
+          <main
+            className={`flex-1 overflow-y-auto px-4 pt-5 md:px-6 md:py-6 ${
+              cleanMobileHeader ? 'pb-28' : 'pb-6'
+            }`}
+          >
             {children}
           </main>
         </div>

@@ -72,4 +72,21 @@ class GrievanceResolveSerializer(serializers.Serializer):
 
 
 class CredentialingReviewSerializer(serializers.Serializer):
-    verification_status = serializers.ChoiceField(choices=VERIFICATION_STATUSES)
+    verification_status = serializers.ChoiceField(
+        choices=VERIFICATION_STATUSES,
+        required=False,
+    )
+    upgrade_action = serializers.ChoiceField(
+        choices=('APPROVE', 'REJECT', 'approve', 'reject'),
+        required=False,
+    )
+
+    def validate_upgrade_action(self, value):
+        return (value or '').upper()
+
+    def validate(self, attrs):
+        if not attrs.get('verification_status') and not attrs.get('upgrade_action'):
+            raise serializers.ValidationError(
+                'verification_status or upgrade_action is required.'
+            )
+        return attrs

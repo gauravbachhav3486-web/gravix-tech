@@ -68,6 +68,7 @@ class Notification(models.Model):
         APPOINTMENT_BOOKED = 'APPOINTMENT_BOOKED', 'Appointment Booked'
         TOKEN_ISSUED = 'TOKEN_ISSUED', 'Token Issued'
         RX_ISSUED = 'RX_ISSUED', 'Smart Rx Issued'
+        CONSULTATION_COMPLETED = 'CONSULTATION_COMPLETED', 'Consultation Completed'
         REFUND_UPDATED = 'REFUND_UPDATED', 'Refund Updated'
         EMERGENCY_QR_ACCESSED = 'EMERGENCY_QR_ACCESSED', 'Emergency QR Accessed'
         REPORT_UPLOADED = 'REPORT_UPLOADED', 'Report Uploaded'
@@ -76,6 +77,7 @@ class Notification(models.Model):
         UPI_PAYMENT_RECEIVED = 'UPI_PAYMENT_RECEIVED', 'UPI Payment Received'
         CERT_PENDING_REVIEW = 'CERT_PENDING_REVIEW', 'Certificate Pending Review'
         GRIEVANCE_UPDATED = 'GRIEVANCE_UPDATED', 'Grievance Updated'
+        DAILY_CLOSING_SUMMARY = 'DAILY_CLOSING_SUMMARY', 'Daily Closing Summary'
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     role = models.CharField(max_length=20, choices=Role.choices, db_index=True)

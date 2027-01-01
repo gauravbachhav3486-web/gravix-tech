@@ -198,6 +198,30 @@ class ConsultationPhase5Tests(TestCase):
             ).exists()
         )
 
+    def test_sequential_rx_codes_are_unique(self):
+        client = _client('DOCTOR', self.patil.email)
+        payload = {
+            'patient_id': str(self.aarav.id),
+            'medical_system': 'ALLOPATHY',
+            'symptoms': ['Sequential test symptom'],
+            'medicines': [{'medicine': 'Synthetic remedy A'}],
+        }
+        first = client.post(
+            '/api/consultations/prescriptions/issue/',
+            payload,
+            format='json',
+        )
+        second = client.post(
+            '/api/consultations/prescriptions/issue/',
+            payload,
+            format='json',
+        )
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 201)
+        self.assertNotEqual(first.data['rx_code'], second.data['rx_code'])
+        self.assertEqual(first.data['rx_code'].rsplit('-', 1)[1], '0143')
+        self.assertEqual(second.data['rx_code'].rsplit('-', 1)[1], '0144')
+
     def test_prescription_pdf_is_scoped_to_owner_and_consented_doctor(self):
         url = f'/api/consultations/prescriptions/{self.rx.id}/pdf/'
 

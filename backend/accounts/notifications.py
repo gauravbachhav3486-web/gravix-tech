@@ -17,6 +17,7 @@ ROLE_EVENT_TYPES: dict[str, frozenset[str]] = {
         'RX_ISSUED',
         'REFUND_UPDATED',
         'EMERGENCY_QR_ACCESSED',
+        'CONSULTATION_COMPLETED',
     }),
     'DOCTOR': frozenset({
         'APPOINTMENT_BOOKED',
@@ -24,6 +25,7 @@ ROLE_EVENT_TYPES: dict[str, frozenset[str]] = {
         'DOCTOR_VERIFIED',
         'TRIAL_REMINDER',
         'UPI_PAYMENT_RECEIVED',
+        'DAILY_CLOSING_SUMMARY',
     }),
     'RECEPTIONIST': frozenset({
         'APPOINTMENT_BOOKED',
@@ -61,6 +63,7 @@ EVENT_TARGET_TABS: dict[str, dict[str, str]] = {
         'RX_ISSUED': 'health',
         'REFUND_UPDATED': 'health',
         'EMERGENCY_QR_ACCESSED': 'family',
+        'CONSULTATION_COMPLETED': 'health',
     },
     'DOCTOR': {
         'APPOINTMENT_BOOKED': 'opd',
@@ -68,6 +71,7 @@ EVENT_TARGET_TABS: dict[str, dict[str, str]] = {
         'DOCTOR_VERIFIED': 'clinic',
         'TRIAL_REMINDER': 'subscription',
         'UPI_PAYMENT_RECEIVED': 'accounts',
+        'DAILY_CLOSING_SUMMARY': 'accounts',
     },
     'RECEPTIONIST': {
         'APPOINTMENT_BOOKED': 'queue',

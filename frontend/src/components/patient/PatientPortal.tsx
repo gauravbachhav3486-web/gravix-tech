@@ -1,11 +1,38 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
+import {
+  Activity,
+  Camera,
+  CameraOff,
+  Check,
+  ChevronRight,
+  Clock,
+  Download,
+  Eye,
+  FolderLock,
+  HeartPulse,
+  Languages,
+  LogOut,
+  MapPin,
+  PhoneCall,
+  Plus,
+  QrCode,
+  ScanLine,
+  Search,
+  Share2,
+  Siren,
+  Sparkles,
+  Stethoscope,
+  Upload,
+  UserRound,
+  Users,
+  X,
+} from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { useNavigate } from 'react-router-dom'
 import GravixLogo from '../GravixLogo'
 import PortalLayout from '../PortalLayout'
 import CouncilVerifiedBadge from '../CouncilVerifiedBadge'
-import DosageTiming from '../DosageTiming'
 import LocationPicker from '../LocationPicker'
 import { useSelectedLocation } from '../../hooks/useSelectedLocation'
 import {
@@ -35,6 +62,7 @@ import {
   downloadProtectedFile,
   fetchProtectedBlob,
   getActivePatientId,
+  logoutUser,
   unwrapList,
 } from '../../lib/apiClient'
 import {
@@ -43,7 +71,7 @@ import {
   type OfflineVaultSnapshot,
 } from '../../lib/offlineVault'
 import { useLanguage } from '../../i18n/LanguageContext'
-import type { TranslationKey } from '../../i18n/translations'
+import { LANGUAGE_OPTIONS, type TranslationKey } from '../../i18n/translations'
 import { getMedicalSystemLabel } from '../../data/medicalSpecialties'
 
 type Doctor = {
@@ -317,6 +345,45 @@ type FamilyMember = {
   relationship_label?: string
 }
 
+type MobileSpecialtyFilter = 'All' | 'Allopathy' | 'Ayurveda' | 'Ortho' | 'Pediatric'
+
+type MobileScanMode = 'checkin' | 'share'
+
+type MobileScannerResult = {
+  mode: MobileScanMode
+  clinicName: string
+  doctorName: string
+  token?: string
+}
+
+type MobilePublicClinic = {
+  clinic_name: string
+  slug: string
+  doctor: {
+    id: string
+    full_name: string
+    medical_system_display: string
+    specialty: string
+    council_reg_no: string
+    consultation_fee: string
+    verification_status: string
+    verification_status_display: string
+  }
+}
+
+type MobileDoctorCard = {
+  key: string
+  name: string
+  specialty: string
+  system: string
+  clinic: string
+  location: string
+  fee?: number
+  verificationStatus?: string
+  councilRegNo?: string
+  doctor: Doctor
+}
+
 const FAMILY_RELATIONSHIP_OPTIONS = ['MOTHER', 'FATHER', 'CHILD', 'SPOUSE'] as const
 
 const patientComplaintStatus = (status: string): PatientComplaint['status'] => {
@@ -504,9 +571,10 @@ const REFUND_REASONS = [
 ] as const
 
 const TABS = [
-  { key: 'health', label: 'My Health & Rx' },
-  { key: 'book', label: 'Book Doctor' },
-  { key: 'family', label: 'Family & Vault' },
+  { key: 'health', label: 'Health & Rx' },
+  { key: 'book', label: 'Doctors' },
+  { key: 'family', label: 'Vault' },
+  { key: 'emergency', label: 'Emergency' },
 ]
 
 const DOCTORS: Doctor[] = [
@@ -592,6 +660,42 @@ const formatClinicLocation = (parts: Array<string | null | undefined>): string =
 const formatNow = () =>
   new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
 
+const profileInitials = (name: string): string => {
+  const words = name
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+  if (words.length === 0) return 'PT'
+  const letters = words.slice(0, 2).map((word) => word.charAt(0).toUpperCase())
+  return letters.join('') || 'PT'
+}
+
+const extractClinicSlug = (rawValue: string): string => {
+  const value = rawValue.trim()
+  if (!value) return ''
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const url = new URL(value)
+      const match = url.pathname.match(/\/c\/([^/?#]+)/i)
+      return match ? decodeURIComponent(match[1]) : ''
+    } catch {
+      return ''
+    }
+  }
+  const pathMatch = value.match(/\/c\/([^/?#]+)/i)
+  if (pathMatch) return decodeURIComponent(pathMatch[1])
+  if (/^[a-z0-9][a-z0-9-]*$/i.test(value)) return value
+  return ''
+}
+
+const formatEmergencyCountdown = (seconds: number): string => {
+  const safe = Math.max(0, Math.floor(seconds))
+  const hours = Math.floor(safe / 3600)
+  const minutes = Math.floor((safe % 3600) / 60)
+  const remainder = safe % 60
+  return [hours, minutes, remainder].map((part) => String(part).padStart(2, '0')).join(':')
+}
+
 const isValidEmergencyPhone = (value: string): boolean => {
   if (!/^[+\d\s()-]+$/.test(value.trim())) return false
   const digits = value.replace(/\D/g, '')
@@ -604,7 +708,7 @@ const EMERGENCY_PHONE_ERROR =
 const PatientPortal = () => {
   const navigate = useNavigate()
   const { lang, setLang, t, tStatus } = useLanguage()
-  const [workspaceTab, setWorkspaceTab] = useState<'health' | 'book' | 'family'>('health')
+  const [workspaceTab, setWorkspaceTab] = useState<'health' | 'book' | 'family' | 'emergency'>('health')
   const [showAllSlots, setShowAllSlots] = useState(false)
   const [view, setViewState] = useState('dashboard')
   const setView = (next: string) => {
@@ -622,6 +726,11 @@ const PatientPortal = () => {
     }
     if (next === 'family') {
       setWorkspaceTab('family')
+      setViewState('emergency-card')
+      return
+    }
+    if (next === 'emergency') {
+      setWorkspaceTab('emergency')
       setViewState('emergency-card')
       return
     }
@@ -753,6 +862,25 @@ const PatientPortal = () => {
   const [familyDeleting, setFamilyDeleting] = useState(false)
   const familyIdsByNameRef = useRef<Map<string, string[]>>(new Map())
   const loadRequestSeqRef = useRef(0)
+
+  const [mobileProfileOpen, setMobileProfileOpen] = useState(false)
+  const [mobilePinInput, setMobilePinInput] = useState('')
+  const [mobileSpecialty, setMobileSpecialty] = useState<MobileSpecialtyFilter>('All')
+  const [scannerOpen, setScannerOpen] = useState(false)
+  const [scannerMode, setScannerMode] = useState<MobileScanMode>('checkin')
+  const [scannerManualCode, setScannerManualCode] = useState('')
+  const [scannerError, setScannerError] = useState('')
+  const [scannerBusy, setScannerBusy] = useState(false)
+  const [scannerResult, setScannerResult] = useState<MobileScannerResult | null>(null)
+  const [scannerCameraState, setScannerCameraState] = useState<'starting' | 'live' | 'error'>('starting')
+  const [scannerCameraError, setScannerCameraError] = useState('')
+  const scannerVideoRef = useRef<HTMLVideoElement | null>(null)
+  const scannerHandlingRef = useRef(false)
+  const scannerInFlightRef = useRef(false)
+  const [shareReportsWithDoctor, setShareReportsWithDoctor] = useState(false)
+  const [emergencyExpiresAt, setEmergencyExpiresAt] = useState<number | null>(null)
+  const [emergencySecondsLeft, setEmergencySecondsLeft] = useState(4 * 60 * 60)
+  const [emergencyShareMessage, setEmergencyShareMessage] = useState('')
 
   const loadLiveData = async (memberIdOverride: string = selectedMemberId) => {
     const requestSeq = ++loadRequestSeqRef.current
@@ -2392,6 +2520,522 @@ const PatientPortal = () => {
       .values()
   )
 
+  const mobileActiveSlot =
+    visibleSlots.find(
+      (slot) => slot.queue_status === 'WAITING' || slot.queue_status === 'IN_CONSULT'
+    ) || visibleSlots[0]
+
+  const mobileFollowUp = visibleAdvisedTests[0]
+  const patientClinicBrandName = (mobileActiveSlot?.clinic_name || '').trim()
+  const patientBrand =
+    workspaceTab === 'book'
+      ? { name: 'GRAVIX TECH', themeColor: '#0D9488', isGlobalDirectory: true }
+      : patientClinicBrandName
+        ? { name: patientClinicBrandName, themeColor: '#0D9488' }
+        : undefined
+
+  const mobileDoctorCards: MobileDoctorCard[] =
+    verifiedClinics.length > 0
+      ? verifiedClinics.map((clinic) => {
+          const liveDoctor =
+            liveDoctors.find(
+              (doctor) =>
+                doctor.full_name === clinic.doctor_name &&
+                doctor.council_reg_no === clinic.council_reg_no
+            ) ?? liveDoctors.find((doctor) => doctor.full_name === clinic.doctor_name)
+          const fee = Number(clinic.consultation_fee) || undefined
+          const doctor: Doctor = {
+            id: liveDoctor?.id ?? clinic.id,
+            name: clinic.doctor_name,
+            system: directorySystemLabel(clinic.medical_system),
+            medicalSystem: clinic.medical_system,
+            specialty: clinic.specialty,
+            clinic: clinic.clinic_name,
+            nextSlot: 'Live API',
+            fee,
+            verificationStatus:
+              liveDoctor?.verification_status ?? 'DOCUMENTS_REVIEWED_BY_ADMIN',
+            councilRegNo: clinic.council_reg_no,
+          }
+          return {
+            key: `clinic-${clinic.id}`,
+            name: doctor.name,
+            specialty: clinic.specialty,
+            system: doctor.system,
+            clinic: clinic.clinic_name,
+            location: formatClinicLocation([
+              clinic.city || clinic.taluka,
+              clinic.district,
+              clinic.state,
+            ]),
+            fee,
+            verificationStatus: doctor.verificationStatus,
+            councilRegNo: doctor.councilRegNo,
+            doctor,
+          }
+        })
+      : liveDoctors.length > 0
+        ? liveDoctors.map((item) => {
+            const fee = Number(item.consultation_fee) || undefined
+            const doctor: Doctor = {
+              id: item.id,
+              name: item.full_name,
+              system: directorySystemLabel(item.medical_system),
+              medicalSystem: item.medical_system,
+              specialty: item.specialty,
+              clinic: t('Verified Clinic'),
+              nextSlot: 'Live API',
+              fee,
+              verificationStatus: item.verification_status,
+              councilRegNo: item.council_reg_no,
+            }
+            return {
+              key: `doctor-${item.id}`,
+              name: item.full_name,
+              specialty: item.specialty,
+              system: doctor.system,
+              clinic: doctor.clinic,
+              location: '',
+              fee,
+              verificationStatus: doctor.verificationStatus,
+              councilRegNo: doctor.councilRegNo,
+              doctor,
+            }
+          })
+        : DOCTORS.map((doctor) => ({
+            key: `demo-${doctor.id}`,
+            name: doctor.name,
+            specialty: doctor.specialty,
+            system: doctor.system,
+            clinic: doctor.clinic,
+            location: '',
+            fee: doctor.fee,
+            verificationStatus: doctor.verificationStatus,
+            councilRegNo: doctor.councilRegNo,
+            doctor,
+          }))
+
+  const mobileDirectorySourceLabel =
+    verifiedClinics.length > 0
+      ? t('Live verified clinic')
+      : liveDoctors.length > 0
+        ? t('Verified Clinic')
+        : t('Doctors')
+
+  const mobileFilteredDoctors = mobileDoctorCards.filter((card) => {
+    const haystack = `${card.specialty} ${card.system} ${card.clinic}`.toLowerCase()
+    if (mobileSpecialty === 'All') return true
+    if (mobileSpecialty === 'Allopathy') return haystack.includes('allopathy')
+    if (mobileSpecialty === 'Ayurveda') return haystack.includes('ayurveda')
+    if (mobileSpecialty === 'Ortho') {
+      return haystack.includes('ortho') || haystack.includes('orthoped')
+    }
+    if (mobileSpecialty === 'Pediatric') {
+      return haystack.includes('pediatric') || haystack.includes('child')
+    }
+    return true
+  })
+
+  const submitMobilePin = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const pin = mobilePinInput.trim()
+    if (!/^\d{6}$/.test(pin)) {
+      setIndiaDirectoryError(t('Enter a valid 6-digit PIN code.'))
+      return
+    }
+    setIndiaDirectoryError('')
+    setDirectorySearch('')
+    setSystem('All')
+    setLocationEditorOpen(false)
+    setSubmittedLocationQuery(pin)
+    setDirectoryRequestVersion((version) => version + 1)
+  }
+
+  const openMobileDoctorBooking = (card: MobileDoctorCard) => {
+    setBookingDoctor(card.doctor)
+    setSelectedSlot(SLOTS[0])
+    setConsultationMode('IN_CLINIC')
+    setPaymentMode('CASH')
+    setBookingMessage('')
+  }
+
+  const closeMobileProfileDrawer = () => {
+    setMobileProfileOpen(false)
+  }
+
+  const handleMobileSignOut = async () => {
+    try {
+      await logoutUser()
+    } catch {
+      // Sign out locally even if the logout endpoint is unreachable.
+    }
+    window.location.assign('/login')
+  }
+
+  useEffect(() => {
+    if (!activeMemberId) {
+      setShareReportsWithDoctor(false)
+      return
+    }
+    try {
+      setShareReportsWithDoctor(
+        localStorage.getItem(`gravix_patient_shared_reports_${activeMemberId}`) === 'true'
+      )
+    } catch {
+      setShareReportsWithDoctor(false)
+    }
+  }, [activeMemberId])
+
+  const toggleShareReportsWithDoctor = () => {
+    const next = !shareReportsWithDoctor
+    setShareReportsWithDoctor(next)
+    if (activeMemberId) {
+      try {
+        localStorage.setItem(`gravix_patient_shared_reports_${activeMemberId}`, String(next))
+      } catch {
+        // Local storage is unavailable; keep the toggle state for this session.
+      }
+    }
+    addAudit(
+      `Health Vault reports ${next ? 'shared with' : 'stopped sharing with'} treating doctor`
+    )
+  }
+
+  const emergencyToken = selectedMemberId
+    ? activeMember?.emergency_token || activePatient.emergency_token
+    : selfProfile.emergency_token || activePatient.emergency_token
+
+  const emergencyContactName = selectedMemberId
+    ? activeMember?.emergency_contact_name || activePatient.emergency_contact_name
+    : selfProfile.emergency_contact_name || activePatient.emergency_contact_name
+
+  useEffect(() => {
+    if (!activeMemberId) {
+      setEmergencyExpiresAt(null)
+      setEmergencySecondsLeft(4 * 60 * 60)
+      return
+    }
+    const storageKey = `gravix_emergency_card_expiry_${activeMemberId}`
+    let nextExpiry = 0
+    try {
+      const parsed = Number(sessionStorage.getItem(storageKey) || 0)
+      if (Number.isFinite(parsed) && parsed > 0) nextExpiry = parsed
+    } catch {
+      // Session storage is unavailable; use an in-memory expiry.
+    }
+    if (!nextExpiry) {
+      nextExpiry = Date.now() + 4 * 60 * 60 * 1000
+      try {
+        sessionStorage.setItem(storageKey, String(nextExpiry))
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+    setEmergencyExpiresAt(nextExpiry)
+    setEmergencySecondsLeft(Math.max(0, Math.ceil((nextExpiry - Date.now()) / 1000)))
+    setEmergencyShareMessage('')
+  }, [activeMemberId])
+
+  useEffect(() => {
+    if (!emergencyExpiresAt) return
+    const tick = () => {
+      setEmergencySecondsLeft(
+        Math.max(0, Math.ceil((emergencyExpiresAt - Date.now()) / 1000))
+      )
+    }
+    tick()
+    const timer = window.setInterval(tick, 1000)
+    return () => window.clearInterval(timer)
+  }, [emergencyExpiresAt])
+
+  const emergencyCardActive = Boolean(emergencyExpiresAt && emergencySecondsLeft > 0)
+
+  const emergencyCardUrl =
+    emergencyToken && emergencyExpiresAt && activeMemberId
+      ? `${window.location.origin}/emergency-scan?patient=${encodeURIComponent(
+          activeMemberId
+        )}&token=${encodeURIComponent(emergencyToken)}&name=${encodeURIComponent(
+          activeMemberName
+        )}&expires=${emergencyExpiresAt}`
+      : ''
+
+  const renewEmergencyCard = () => {
+    if (!activeMemberId) return
+    const nextExpiry = Date.now() + 4 * 60 * 60 * 1000
+    try {
+      sessionStorage.setItem(`gravix_emergency_card_expiry_${activeMemberId}`, String(nextExpiry))
+    } catch {
+      // Ignore storage errors.
+    }
+    setEmergencyExpiresAt(nextExpiry)
+    setEmergencySecondsLeft(4 * 60 * 60)
+    setEmergencyShareMessage('')
+    addAudit('Emergency health card renewed for 4 hours')
+  }
+
+  const shareEmergencyLink = async () => {
+    if (!emergencyCardUrl || !emergencyCardActive) return
+    setEmergencyShareMessage('')
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({
+          title: t('Emergency Health Card'),
+          text: t('4-Hour Time-Locked Emergency Health Card'),
+          url: emergencyCardUrl,
+        })
+        return
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return
+    }
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(emergencyCardUrl)
+        setEmergencyShareMessage(t('Emergency link copied.'))
+        return
+      }
+    } catch {
+      // Fall through to the visible failure message.
+    }
+    setEmergencyShareMessage(t('Could not share the emergency link.'))
+  }
+
+  const openMobileScanner = (mode: MobileScanMode = 'checkin') => {
+    scannerHandlingRef.current = false
+    setScannerMode(mode)
+    setScannerManualCode('')
+    setScannerError('')
+    setScannerBusy(false)
+    setScannerResult(null)
+    setScannerCameraState('starting')
+    setScannerCameraError('')
+    setScannerOpen(true)
+  }
+
+  const closeMobileScanner = () => {
+    scannerHandlingRef.current = false
+    setScannerOpen(false)
+    setScannerManualCode('')
+    setScannerError('')
+    setScannerBusy(false)
+    setScannerResult(null)
+    setScannerCameraState('starting')
+    setScannerCameraError('')
+  }
+
+  const resetScannerForAnother = () => {
+    scannerHandlingRef.current = false
+    setScannerResult(null)
+    setScannerError('')
+    setScannerManualCode('')
+    setScannerCameraState('starting')
+    setScannerCameraError('')
+  }
+
+  const changeScannerMode = (mode: MobileScanMode) => {
+    scannerHandlingRef.current = false
+    setScannerMode(mode)
+    setScannerError('')
+    setScannerManualCode('')
+    if (scannerResult) setScannerResult(null)
+  }
+
+  const handleMobileClinicQr = async (rawValue: string) => {
+    if (scannerBusy || scannerInFlightRef.current) return
+    const slug = extractClinicSlug(rawValue)
+    if (!slug) {
+      setScannerError(t('Scan a valid GRAVIX clinic QR or enter the clinic code.'))
+      scannerHandlingRef.current = false
+      return
+    }
+    scannerInFlightRef.current = true
+    scannerHandlingRef.current = true
+    setScannerBusy(true)
+    setScannerError('')
+    setScannerResult(null)
+    try {
+      const clinic = await apiRequest<MobilePublicClinic>(
+        `/doctors/clinic/${encodeURIComponent(slug)}/`,
+        { role: 'PATIENT' }
+      )
+      if (scannerMode === 'checkin') {
+        const slot = await apiRequest<ApiSlot>('/consultations/book/', {
+          method: 'POST',
+          role: 'PATIENT',
+          patientId: selectedMemberId || undefined,
+          body: {
+            doctor_id: clinic.doctor.id,
+            booking_mode: 'CLINIC_QR_WALKIN',
+            consultation_mode: 'IN_CLINIC',
+            duration_mins: 15,
+          },
+        })
+        if (!slot.token_number) {
+          throw new Error(t('Could not complete clinic QR check-in. Please try again.'))
+        }
+        setQueueToken(slot.token_number)
+        addAudit(
+          `Walk-in check-in completed via clinic QR at ${clinic.clinic_name} (token ${slot.token_number})`
+        )
+        setScannerResult({
+          mode: 'checkin',
+          clinicName: clinic.clinic_name,
+          doctorName: clinic.doctor.full_name,
+          token: slot.token_number,
+        })
+        await loadLiveData()
+      } else {
+        const alreadyGranted = liveConsents.some(
+          (consentItem) =>
+            consentItem.doctor_id === clinic.doctor.id && consentItem.is_active
+        )
+        if (!alreadyGranted) {
+          await apiRequest('/patients/consents/grant/', {
+            method: 'POST',
+            role: 'PATIENT',
+            patientId: selectedMemberId || undefined,
+            body: { doctor_id: clinic.doctor.id },
+          })
+        }
+        addAudit(
+          `Past prescriptions and reports shared with ${clinic.doctor.full_name} via clinic QR`
+        )
+        setScannerResult({
+          mode: 'share',
+          clinicName: clinic.clinic_name,
+          doctorName: clinic.doctor.full_name,
+        })
+        await loadLiveData()
+      }
+    } catch (error) {
+      const message =
+        error instanceof ApiError
+          ? error.status === 404
+            ? t('Could not find a clinic for this code.')
+            : error.message
+          : error instanceof Error
+            ? error.message
+            : t('Could not complete clinic QR check-in. Please try again.')
+      setScannerError(message)
+      window.setTimeout(() => {
+        scannerHandlingRef.current = false
+      }, 1500)
+    } finally {
+      scannerInFlightRef.current = false
+      setScannerBusy(false)
+    }
+  }
+
+  const submitScannerManual = () => {
+    const value = scannerManualCode.trim()
+    if (!value) {
+      setScannerError(t('Enter a valid clinic code.'))
+      return
+    }
+    void handleMobileClinicQr(value)
+  }
+
+  useEffect(() => {
+    if (!scannerOpen || scannerResult || scannerBusy) return
+    let cancelled = false
+    let stream: MediaStream | null = null
+    let detectTimer: number | null = null
+    setScannerCameraState('starting')
+    setScannerCameraError('')
+
+    const stopStream = () => {
+      if (detectTimer !== null) {
+        window.clearInterval(detectTimer)
+        detectTimer = null
+      }
+      if (stream) {
+        stream.getTracks().forEach((track) => track.stop())
+        stream = null
+      }
+      const video = scannerVideoRef.current
+      if (video) {
+        video.pause()
+        video.srcObject = null
+      }
+    }
+
+    const startCamera = async () => {
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        setScannerCameraState('error')
+        setScannerCameraError(t('Camera unavailable. Enter the clinic code manually.'))
+        return
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        })
+        if (cancelled) {
+          stream.getTracks().forEach((track) => track.stop())
+          return
+        }
+        const video = scannerVideoRef.current
+        if (video) {
+          video.srcObject = stream
+          try {
+            await video.play()
+          } catch {
+            // Some browsers allow playback only after the first rendered frame.
+          }
+        }
+        if (cancelled) return
+        setScannerCameraState('live')
+        const BarcodeDetectorCtor = (
+          window as unknown as {
+            BarcodeDetector?: new (options: { formats: string[] }) => {
+              detect: (source: CanvasImageSource) => Promise<Array<{ rawValue?: string }>>
+            }
+          }
+        ).BarcodeDetector
+        if (!BarcodeDetectorCtor) return
+        const detector = new BarcodeDetectorCtor({ formats: ['qr_code'] })
+        detectTimer = window.setInterval(() => {
+          if (cancelled || scannerHandlingRef.current) return
+          const activeVideo = scannerVideoRef.current
+          if (!activeVideo || activeVideo.readyState < 2) return
+          void detector
+            .detect(activeVideo)
+            .then((codes) => {
+              if (cancelled || scannerHandlingRef.current) return
+              const raw = codes.find((code) => (code.rawValue ?? '').trim())?.rawValue?.trim()
+              if (!raw) return
+              scannerHandlingRef.current = true
+              if (detectTimer !== null) {
+                window.clearInterval(detectTimer)
+                detectTimer = null
+              }
+              void handleMobileClinicQr(raw)
+            })
+            .catch(() => {
+              // Ignore individual frame decode failures.
+            })
+        }, 450)
+      } catch (error) {
+        if (cancelled) return
+        setScannerCameraState('error')
+        const errorName = error instanceof DOMException ? error.name : ''
+        setScannerCameraError(
+          errorName === 'NotAllowedError' || errorName === 'SecurityError'
+            ? t(
+                'Camera access is blocked. Allow camera permission or enter the clinic code manually.'
+              )
+            : t('Camera unavailable. Enter the clinic code manually.')
+        )
+      }
+    }
+
+    void startCamera()
+    return () => {
+      cancelled = true
+      stopStream()
+    }
+  }, [scannerOpen, scannerMode, scannerResult, scannerBusy, t])
+
   const profileSwitcher = (
     <div className="space-y-1.5">
       <button
@@ -2473,7 +3117,17 @@ const PatientPortal = () => {
           </p>
         </div>
       )}
-      <PortalLayout activeTab={workspaceTab} setActiveTab={selectWorkspaceTab} tabs={TABS} role="Patient" profileSwitcher={profileSwitcher}>
+      <PortalLayout
+        activeTab={workspaceTab}
+        setActiveTab={selectWorkspaceTab}
+        tabs={TABS}
+        role="Patient"
+        brand={patientBrand}
+        profileSwitcher={profileSwitcher}
+        mobileProfileName={activeMemberName}
+        onMobileProfileClick={() => setMobileProfileOpen(true)}
+        onMobileScanQr={() => openMobileScanner('checkin')}
+      >
       {liveNotice && (
         <div
           role="status"
@@ -2491,7 +3145,677 @@ const PatientPortal = () => {
         </div>
       )}
       {workspaceTab === 'health' && (
-        <section className="space-y-6">
+        <section className="space-y-4 pb-4 md:hidden">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#0D9488]">
+                {t('Health & Rx')}
+              </p>
+              <h2 className="mt-0.5 truncate text-lg font-bold text-[#142D4E]">
+                {t('Welcome back')}, {patientName || activeMemberName}
+              </h2>
+            </div>
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#E6F7F6] text-[#0D9488]">
+              <HeartPulse size={20} />
+            </span>
+          </div>
+
+          <div className="rounded-2xl bg-gradient-to-br from-[#0D9488] via-[#0F8F87] to-[#0F766E] p-5 text-white shadow-[0_14px_34px_rgba(13,148,136,0.28)]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.16em] text-white/80">
+                <Activity size={14} /> {t('Active Consultation Token')}
+              </span>
+              {mobileActiveSlot && (
+                <span className="rounded-full bg-white/20 px-2.5 py-1 text-[10px] font-bold text-white">
+                  {tStatus(mobileActiveSlot.queue_status)}
+                </span>
+              )}
+            </div>
+            {mobileActiveSlot ? (
+              <>
+                <div className="mt-4 flex items-end justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-white/70">
+                      {t('Token')}
+                    </p>
+                    <p className="mt-0.5 text-3xl font-black tracking-tight">
+                      {mobileActiveSlot.token_number}
+                    </p>
+                  </div>
+                  <span className="shrink-0 rounded-xl bg-white/15 px-2.5 py-1.5 text-[10px] font-bold text-white">
+                    {tStatus(mobileActiveSlot.payment_status)}
+                  </span>
+                </div>
+                <div className="mt-3 flex items-center gap-2 text-xs font-semibold text-white/90">
+                  <Stethoscope size={14} className="shrink-0" />
+                  <span className="truncate">{mobileActiveSlot.doctor_name}</span>
+                </div>
+                {mobileActiveSlot.clinic_name && (
+                  <div className="mt-1.5 flex items-center gap-2 text-[11px] font-medium text-white/75">
+                    <MapPin size={13} className="shrink-0" />
+                    <span className="truncate">{mobileActiveSlot.clinic_name}</span>
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="mt-4 text-sm font-medium text-white/85">
+                {t('No active consultation token yet.')}
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-[#142D4E]">
+                  {t('Verified Digital Prescriptions')}
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  {t('Locked prescriptions')}
+                </p>
+              </div>
+              <span className="flex h-8 min-w-8 shrink-0 items-center justify-center rounded-full bg-[#E6F7F6] px-2 text-xs font-black text-[#0F766E]">
+                {visiblePrescriptions.length}
+              </span>
+            </div>
+
+            {visiblePrescriptions.length > 0 ? (
+              <div className="mt-3 space-y-3">
+                {visiblePrescriptions.map((prescription) => (
+                  <div
+                    key={prescription.id}
+                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate font-mono text-xs font-bold text-[#142D4E]">
+                          {prescription.rx_code}
+                        </p>
+                        <p className="mt-1 truncate text-xs font-semibold text-slate-700">
+                          {prescription.doctor_name}
+                        </p>
+                        <p className="mt-0.5 text-[10px] text-slate-400">
+                          {formatLiveDate(prescription.issued_at)}
+                        </p>
+                      </div>
+                      <span
+                        className={
+                          prescription.status === 'VOIDED'
+                            ? 'shrink-0 rounded-full bg-red-600 px-2 py-0.5 text-[9px] font-bold text-white'
+                            : 'shrink-0 rounded-full bg-[#142D4E] px-2 py-0.5 text-[9px] font-bold text-white'
+                        }
+                      >
+                        {prescription.status === 'VOIDED'
+                          ? t('Voided')
+                          : prescription.is_locked
+                            ? t('Locked')
+                            : t('Draft')}
+                      </span>
+                    </div>
+                    <p className="mt-2 line-clamp-2 text-xs text-slate-600">
+                      {medicineSummary(prescription.medicines) || t('No medicines recorded')}
+                    </p>
+                    <div className="mt-3 grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedRx(prescription)
+                          setRxVerify('')
+                          setRxOpen(true)
+                        }}
+                        className="inline-flex min-w-0 items-center justify-center gap-1 rounded-lg bg-[#0D9488] px-2 py-2 text-[10px] font-bold leading-tight text-white"
+                      >
+                        <Eye size={13} className="shrink-0" />
+                        <span className="truncate">{t('View Rx Sheet')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setChemistQrRx(prescription)}
+                        className="inline-flex min-w-0 items-center justify-center gap-1 rounded-lg border border-[#0D9488]/40 bg-white px-2 py-2 text-[10px] font-bold leading-tight text-[#0F766E]"
+                      >
+                        <QrCode size={13} className="shrink-0" />
+                        <span className="truncate">{t('Chemist QR')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!isOnline}
+                        onClick={() => {
+                          void downloadPrescription(prescription)
+                        }}
+                        className="inline-flex min-w-0 items-center justify-center gap-1 rounded-lg bg-[#142D4E] px-2 py-2 text-[10px] font-bold leading-tight text-white disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Download size={13} className="shrink-0" />
+                        <span className="truncate">{t('Download PDF')}</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="mt-3 rounded-xl border border-dashed border-slate-200 bg-slate-50 px-3 py-4 text-center text-xs text-slate-500">
+                {t('No prescriptions for {name} yet.', { name: activeMemberName })}
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
+            <div className="flex items-center gap-2">
+              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
+                <Clock size={16} />
+              </span>
+              <p className="text-sm font-bold text-[#142D4E]">{t('Follow-Up')}</p>
+            </div>
+            {mobileFollowUp ? (
+              <div className="mt-3">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="text-sm font-semibold text-[#142D4E]">
+                    {mobileFollowUp.test_name}
+                  </p>
+                  <span className="shrink-0 rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-700">
+                    {tStatus(mobileFollowUp.status)}
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  {formatLiveDate(mobileFollowUp.created_at)}
+                </p>
+              </div>
+            ) : upcoming ? (
+              <div className="mt-3">
+                <p className="text-sm font-semibold text-[#142D4E]">{upcoming.doctor}</p>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {upcoming.specialty} • {upcoming.when}
+                </p>
+              </div>
+            ) : (
+              <p className="mt-3 text-xs text-slate-500">
+                {t('No follow-up scheduled yet.')}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => selectWorkspaceTab('book')}
+              className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#0D9488]/40 bg-[#F0FBFA] px-4 py-2.5 text-xs font-bold text-[#0F766E]"
+            >
+              {t('Book Follow-Up')}
+              <ChevronRight size={15} />
+            </button>
+          </div>
+        </section>
+      )}
+
+      {workspaceTab === 'book' && (
+        <section className="space-y-4 pb-4 md:hidden">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#0D9488]">
+                {t('Doctors')}
+              </p>
+              <h2 className="mt-0.5 text-lg font-bold text-[#142D4E]">
+                {t('Search doctors by PIN code')}
+              </h2>
+            </div>
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#E6F7F6] text-[#0D9488]">
+              <Stethoscope size={20} />
+            </span>
+          </div>
+
+          <form
+            onSubmit={submitMobilePin}
+            className="rounded-2xl border border-slate-200 bg-white p-3 shadow-[0_2px_10px_rgba(20,45,78,0.04)]"
+          >
+            <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 focus-within:border-[#0D9488]">
+              <Search size={17} className="shrink-0 text-slate-400" />
+              <input
+                value={mobilePinInput}
+                onChange={(event) => {
+                  setMobilePinInput(event.target.value.replace(/\D/g, '').slice(0, 6))
+                  if (indiaDirectoryError) setIndiaDirectoryError('')
+                }}
+                inputMode="numeric"
+                autoComplete="postal-code"
+                maxLength={6}
+                placeholder={t('Enter 6-digit PIN code')}
+                aria-label={t('Enter 6-digit PIN code')}
+                className="h-11 min-w-0 flex-1 bg-transparent text-sm font-semibold tracking-wide text-[#142D4E] outline-none placeholder:text-slate-400"
+              />
+              <button
+                type="submit"
+                className="shrink-0 rounded-lg bg-[#0D9488] px-3.5 py-2 text-xs font-bold text-white"
+              >
+                {t('Search')}
+              </button>
+            </div>
+          </form>
+
+          <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1">
+            {(['All', 'Allopathy', 'Ayurveda', 'Ortho', 'Pediatric'] as const).map((filter) => (
+              <button
+                key={filter}
+                type="button"
+                onClick={() => setMobileSpecialty(filter)}
+                aria-pressed={mobileSpecialty === filter}
+                className={`shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                  mobileSpecialty === filter
+                    ? 'border-[#0D9488] bg-[#0D9488] text-white'
+                    : 'border-slate-200 bg-white text-slate-600'
+                }`}
+              >
+                {t(filter as TranslationKey)}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold text-[#142D4E]">{t('Verified Doctors & Clinics')}</p>
+            <span className="truncate text-[10px] font-medium text-slate-400">
+              {mobileDirectorySourceLabel}
+            </span>
+          </div>
+
+          {indiaDirectoryError && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-medium text-amber-800">
+              {indiaDirectoryError}
+            </div>
+          )}
+
+          {indiaDirectoryLoading ? (
+            <div className="rounded-2xl border border-slate-200 bg-white px-4 py-8 text-center text-xs font-medium text-slate-500">
+              {t('Searching places...')}
+            </div>
+          ) : mobileFilteredDoctors.length > 0 ? (
+            <div className="space-y-3">
+              {mobileFilteredDoctors.map((card) => (
+                <article
+                  key={card.key}
+                  className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_2px_10px_rgba(20,45,78,0.04)]"
+                >
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#E6F7F6] text-sm font-black text-[#0F766E]">
+                      {profileInitials(card.name.replace(/^dr\.?\s*/i, ''))}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="truncate text-sm font-bold text-[#142D4E]">{card.name}</p>
+                        <CouncilVerifiedBadge
+                          verificationStatus={card.verificationStatus}
+                          councilRegNo={card.councilRegNo}
+                        />
+                      </div>
+                      <p className="mt-0.5 text-xs font-semibold text-[#0D9488]">
+                        {card.specialty}
+                      </p>
+                      <p className="mt-1 flex items-start gap-1 text-[11px] text-slate-500">
+                        <MapPin size={13} className="mt-0.5 shrink-0" />
+                        <span className="line-clamp-2">
+                          {card.clinic}
+                          {card.location ? ` • ${card.location}` : ''}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0 text-xs">
+                      {card.fee !== undefined && (
+                        <p className="font-bold text-[#142D4E]">₹{card.fee}</p>
+                      )}
+                      <p className="truncate text-[11px] text-slate-500">{card.system}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openMobileDoctorBooking(card)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#0D9488] px-4 py-2 text-xs font-bold text-white"
+                    >
+                      {t('Book Slot')}
+                      <ChevronRight size={14} />
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-8 text-center text-xs text-slate-500">
+              {t('No verified doctors found for this PIN code.')}
+            </div>
+          )}
+        </section>
+      )}
+
+      {workspaceTab === 'family' && (
+        <section className="space-y-4 pb-4 md:hidden">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#0D9488]">
+                {t('Vault')}
+              </p>
+              <h2 className="mt-0.5 text-lg font-bold text-[#142D4E]">{t('Health Vault')}</h2>
+            </div>
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#E6F7F6] text-[#0D9488]">
+              <FolderLock size={20} />
+            </span>
+          </div>
+
+          <div className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-1">
+            <button
+              type="button"
+              onClick={() => void handleSelectFamilyMember('')}
+              aria-pressed={!selectedMemberId}
+              className="flex w-16 shrink-0 flex-col items-center gap-1.5"
+            >
+              <span
+                className={`flex h-11 w-11 items-center justify-center rounded-full border-2 text-xs font-black transition-colors ${
+                  !selectedMemberId
+                    ? 'border-[#0D9488] bg-[#0D9488] text-white shadow-[0_6px_16px_rgba(13,148,136,0.28)]'
+                    : 'border-transparent bg-[#E6F7F6] text-[#0F766E]'
+                }`}
+              >
+                {profileInitials(selfProfile.full_name || patientName)}
+              </span>
+              <span
+                className={`w-full truncate text-center text-[10px] font-semibold ${
+                  !selectedMemberId ? 'text-[#0F766E]' : 'text-slate-500'
+                }`}
+              >
+                {t('Self')}
+              </span>
+            </button>
+            {visibleFamilyMembers.map((member) => (
+              <button
+                key={member.id}
+                type="button"
+                onClick={() => void handleSelectFamilyMember(member.id)}
+                aria-pressed={member.id === selectedMemberId}
+                className="flex w-16 shrink-0 flex-col items-center gap-1.5"
+              >
+                <span
+                  className={`flex h-11 w-11 items-center justify-center rounded-full border-2 text-xs font-black transition-colors ${
+                    member.id === selectedMemberId
+                      ? 'border-[#0D9488] bg-[#0D9488] text-white shadow-[0_6px_16px_rgba(13,148,136,0.28)]'
+                      : 'border-transparent bg-[#E6F7F6] text-[#0F766E]'
+                  }`}
+                >
+                  {profileInitials(member.full_name)}
+                </span>
+                <span
+                  className={`w-full truncate text-center text-[10px] font-semibold ${
+                    member.id === selectedMemberId ? 'text-[#0F766E]' : 'text-slate-500'
+                  }`}
+                >
+                  {t((member.relationship_label ?? 'SELF') as TranslationKey)}
+                </span>
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setFamilyActionError('')
+                setFamilyAddOpen(true)
+              }}
+              disabled={familyAdding}
+              className="flex w-16 shrink-0 flex-col items-center gap-1.5 disabled:opacity-60"
+            >
+              <span className="flex h-11 w-11 items-center justify-center rounded-full border-2 border-dashed border-[#0D9488]/50 bg-white text-[#0D9488]">
+                <Plus size={18} />
+              </span>
+              <span className="w-full truncate text-center text-[10px] font-semibold text-[#0D9488]">
+                {t('Add Member')}
+              </span>
+            </button>
+          </div>
+
+          <label className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl border border-dashed border-[#0D9488]/50 bg-[#F0FBFA] px-4 py-3.5 text-xs font-bold text-[#0F766E]">
+            <Upload size={16} className="shrink-0" />
+            <span>{uploading ? t('Uploading securely…') : t('Upload Lab Report / X-Ray')}</span>
+            <input
+              type="file"
+              accept=".pdf,.jpg,.jpeg,.png"
+              className="sr-only"
+              onChange={(event) => {
+                void handleUpload(event)
+              }}
+              disabled={uploading}
+            />
+          </label>
+          {uploadError && (
+            <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-600">
+              {uploadError}
+            </p>
+          )}
+
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-[#142D4E]">{t('Share with Doctor')}</p>
+              <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
+                {shareReportsWithDoctor ? t('Shared with Doctor') : t('Share new reports with your consented doctor for review')}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={shareReportsWithDoctor}
+              aria-label={t('Share with Doctor')}
+              onClick={toggleShareReportsWithDoctor}
+              className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                shareReportsWithDoctor ? 'bg-[#0D9488]' : 'bg-slate-300'
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${
+                  shareReportsWithDoctor ? 'right-0.5' : 'left-0.5'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            <p className="text-xs font-bold text-[#142D4E]">
+              {t('Reports for {name}', { name: activeMemberName })}
+            </p>
+            {visibleFiles.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-6 text-center text-xs text-slate-500">
+                {t('No reports uploaded for {name} yet', { name: activeMemberName })}
+              </div>
+            ) : (
+              visibleFiles.map((file) => {
+                const liveReport = visibleReports.find((report) => report.id === file.id)
+                const translatedSummary = liveReport?.ai_summary_translations?.[lang]?.trim() ?? ''
+                const summary = translatedSummary || liveReport?.ai_summary?.trim() || ''
+                return (
+                  <article
+                    key={file.id}
+                    className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_2px_10px_rgba(20,45,78,0.04)]"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-bold text-[#142D4E]">
+                          {liveReport?.title || liveReport?.file_name || file.name}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          {file.type} • {liveReport ? formatLiveDate(liveReport.created_at) : file.date}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReportBlobError('')
+                          setReportOpen(file)
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#142D4E] px-2.5 py-1.5 text-[10px] font-bold text-white"
+                      >
+                        <Eye size={12} />
+                        {t('View Report')}
+                      </button>
+                    </div>
+                    {summary ? (
+                      <div className="mt-3 rounded-xl border border-[#0D9488]/20 bg-[#F0FBFA] p-3">
+                        <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[#0F766E]">
+                          <Sparkles size={12} />
+                          {t('Plain-Language AI Summary')}
+                        </p>
+                        <p className="mt-1.5 text-xs leading-relaxed text-slate-700">{summary}</p>
+                      </div>
+                    ) : (
+                      <p className="mt-3 text-[11px] text-slate-400">
+                        {t('No AI summary has been generated for this report yet.')}
+                      </p>
+                    )}
+                  </article>
+                )
+              })
+            )}
+          </div>
+        </section>
+      )}
+
+      {workspaceTab === 'emergency' && (
+        <section className="space-y-4 pb-4 md:hidden">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-red-600">
+                {t('Emergency')}
+              </p>
+              <h2 className="mt-0.5 text-base font-bold leading-snug text-[#142D4E]">
+                {t('4-Hour Time-Locked Emergency Health Card')}
+              </h2>
+            </div>
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-red-50 text-red-600">
+              <Siren size={20} />
+            </span>
+          </div>
+
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_10px_30px_rgba(20,45,78,0.08)]">
+            <div className="flex items-center justify-between gap-2 bg-gradient-to-r from-[#142D4E] to-[#0F766E] px-4 py-3 text-white">
+              <div className="min-w-0">
+                <p className="truncate text-sm font-bold">{activeMemberName}</p>
+                <p className="text-[10px] font-medium text-white/70">
+                  {t('Emergency Health Card')}
+                </p>
+              </div>
+              <span
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                  emergencyCardActive
+                    ? 'bg-emerald-400/20 text-emerald-100'
+                    : 'bg-red-500/25 text-red-100'
+                }`}
+              >
+                <Clock size={11} />
+                {formatEmergencyCountdown(emergencySecondsLeft)}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 p-4">
+              <div className="rounded-xl bg-red-50 p-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-red-500">
+                  {t('Blood Group')}
+                </p>
+                <p className="mt-1 text-lg font-black text-[#142D4E]">
+                  {bloodGroup || t('Not recorded')}
+                </p>
+              </div>
+              <div className="rounded-xl bg-amber-50 p-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-amber-600">
+                  {t('Critical Allergy')}
+                </p>
+                <p className="mt-1 line-clamp-2 text-sm font-semibold text-[#142D4E]">
+                  {allergies || t('No known allergies')}
+                </p>
+              </div>
+              <div className="col-span-2 rounded-xl bg-slate-50 p-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  {t('Emergency Contact')}
+                </p>
+                <p className="mt-1 text-sm font-bold text-[#142D4E]">
+                  {emergencyContactName || t('Not recorded')}
+                </p>
+                <p className="mt-0.5 text-xs font-semibold text-[#142D4E]">
+                  {contact || t('Not recorded')}
+                </p>
+              </div>
+            </div>
+
+            <div className="border-t border-slate-100 px-4 pb-4 pt-4">
+              <div className="flex items-center justify-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#0D9488]">
+                <QrCode size={14} />
+                {t('Emergency Triage QR')}
+              </div>
+              <div className="mt-3 flex min-h-[196px] items-center justify-center rounded-2xl border border-dashed border-slate-200 bg-white p-3">
+                {emergencyCardActive && emergencyCardUrl ? (
+                  <QRCodeSVG
+                    value={emergencyCardUrl}
+                    size={168}
+                    level="M"
+                    marginSize={2}
+                    bgColor="#ffffff"
+                    fgColor="#142D4E"
+                  />
+                ) : (
+                  <div className="px-3 text-center">
+                    <Siren className="mx-auto text-slate-300" size={28} />
+                    <p className="mt-2 text-xs font-semibold text-slate-500">
+                      {emergencyCardActive
+                        ? t('Emergency QR unavailable until this profile has a live emergency token.')
+                        : t('Emergency card expired. Renew to reactivate the QR and share link.')}
+                    </p>
+                  </div>
+                )}
+              </div>
+              <p
+                className={`mt-3 text-center text-[11px] font-bold ${
+                  emergencyCardActive ? 'text-[#0F766E]' : 'text-red-600'
+                }`}
+              >
+                {t('Auto-Expires in')} {formatEmergencyCountdown(emergencySecondsLeft)}
+              </p>
+              {emergencyShareMessage && (
+                <p className="mt-2 text-center text-[11px] font-semibold text-[#0F766E]">
+                  {emergencyShareMessage}
+                </p>
+              )}
+              {emergencyCardActive ? (
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void shareEmergencyLink()
+                    }}
+                    disabled={!emergencyCardUrl}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0D9488] px-3 py-2.5 text-center text-[11px] font-bold leading-tight text-white disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Share2 size={15} className="shrink-0" />
+                    <span>{t('Share Live Emergency Link')}</span>
+                  </button>
+                  <a
+                    href="tel:108"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-red-600 px-3 py-2.5 text-center text-[11px] font-bold leading-tight text-white"
+                  >
+                    <PhoneCall size={15} className="shrink-0" />
+                    <span>{t('Call Ambulance (108)')}</span>
+                  </a>
+                </div>
+              ) : (
+                <div className="mt-3 space-y-2">
+                  <button
+                    type="button"
+                    onClick={renewEmergencyCard}
+                    className="w-full rounded-xl bg-[#0D9488] px-4 py-2.5 text-xs font-bold text-white"
+                  >
+                    {t('Renew 4-Hour Card')}
+                  </button>
+                  <a
+                    href="tel:108"
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-red-600 px-3 py-2.5 text-center text-xs font-bold text-white"
+                  >
+                    <PhoneCall size={15} />
+                    {t('Call Ambulance (108)')}
+                  </a>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {workspaceTab === 'health' && (
+        <section className="hidden space-y-6 md:block">
           <div>
             <h2 className="text-2xl font-bold text-[#142D4E]">{t('Welcome back')}, {patientName}</h2>
             <p className="text-sm text-slate-500">
@@ -2759,6 +4083,7 @@ const PatientPortal = () => {
 
       {workspaceTab === 'family' && (
         <section className="space-y-6">
+          <div className="hidden space-y-6 md:block">
           <div>
             <h2 className="text-2xl font-bold text-[#142D4E]">{t("Health Vault")}</h2>
             <p className="text-sm text-slate-500">
@@ -2892,6 +4217,7 @@ const PatientPortal = () => {
               </table>
             </div>
           </div>
+          </div>
 
           {reportOpen && (
             <div className="fixed inset-0 z-50 bg-[#142D4E]/60 flex items-center justify-center p-4">
@@ -3016,7 +4342,7 @@ const PatientPortal = () => {
       )}
 
       {workspaceTab === 'family' && (
-        <section className="space-y-6">
+        <section className="hidden space-y-6 md:block">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-2xl font-bold text-[#142D4E]">{t('ai.title')}</h2>
@@ -3154,6 +4480,7 @@ const PatientPortal = () => {
 
       {workspaceTab === 'book' && (
         <section className="space-y-6">
+          <div className="hidden space-y-6 md:block">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="text-2xl font-bold text-[#142D4E]">
@@ -3655,6 +4982,7 @@ const PatientPortal = () => {
               </div>
             </section>
           )}
+          </div>
 
           {bookingMessage && (
             <div className="rounded-xl border border-[#16A6A1]/40 bg-[#16A6A1]/10 px-4 py-3 text-sm text-[#142D4E] flex items-start justify-between gap-3">
@@ -4034,6 +5362,7 @@ const PatientPortal = () => {
 
       {workspaceTab === 'health' && (
         <section className="space-y-6">
+          <div className="hidden space-y-6 md:block">
           <div>
             <h2 className="text-2xl font-bold text-[#142D4E]">{t("Prescriptions")}</h2>
             <p className="text-sm text-slate-500">
@@ -4147,6 +5476,7 @@ const PatientPortal = () => {
                 {t('No prescriptions for {name} yet.', { name: activeMemberName })}
               </div>
             )}
+          </div>
           </div>
 
           {rxOpen && selectedRx && (
@@ -4282,8 +5612,8 @@ const PatientPortal = () => {
         </section>
       )}
 
-      {workspaceTab === 'family' && (
-        <section className="space-y-6">
+      {workspaceTab === 'emergency' && (
+        <section className="hidden space-y-6 md:block">
           <div>
             <h2 className="text-2xl font-bold text-[#142D4E]">{t("Emergency Card")}</h2>
             <p className="text-sm text-slate-500">
@@ -4496,7 +5826,7 @@ const PatientPortal = () => {
       )}
 
       {workspaceTab === 'family' && (
-        <section className="space-y-6">
+        <section className="hidden space-y-6 md:block">
           <div>
             <h2 className="text-2xl font-bold text-[#142D4E]">{t("DPDP Consent & Privacy")}</h2>
             <p className="text-sm text-slate-500">
@@ -4618,7 +5948,7 @@ const PatientPortal = () => {
       )}
 
       {workspaceTab === 'family' && (
-        <section className="space-y-6">
+        <section className="hidden space-y-6 md:block">
           <div>
             <h2 className="text-2xl font-bold text-[#142D4E]">{t("Report Doctor Issue")}</h2>
             <p className="text-sm text-slate-500">
@@ -4917,6 +6247,470 @@ const PatientPortal = () => {
                   {familyAdding ? t('Submitting...') : t('Add')}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {mobileProfileOpen && (
+        <div className="fixed inset-0 z-[95] md:hidden">
+          <button
+            type="button"
+            aria-label={t('Close menu')}
+            onClick={closeMobileProfileDrawer}
+            className="absolute inset-0 h-full w-full bg-[#142D4E]/50 backdrop-blur-[2px]"
+          />
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('Patient Profile & Family')}
+            className="absolute inset-y-0 right-0 flex w-full max-w-sm flex-col overflow-y-auto bg-[#F8FAFC] shadow-2xl"
+          >
+            <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3.5">
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#0D9488]">
+                  {t('Patient Profile')}
+                </p>
+                <h3 className="mt-0.5 truncate text-base font-bold text-[#142D4E]">
+                  {t('Patient Profile & Family')}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeMobileProfileDrawer}
+                aria-label={t('Close')}
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-4 p-4">
+              <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#0D9488] text-sm font-black text-white">
+                  {profileInitials(activeMemberName || patientName)}
+                </span>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold text-[#142D4E]">
+                    {activeMemberName || patientName}
+                  </p>
+                  <p className="mt-0.5 truncate text-[11px] font-medium text-slate-500">
+                    {t('Patient ID')}: {activeMemberId || '—'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
+                <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#0F766E]">
+                  <UserRound size={14} />
+                  {t('Medical Details')}
+                </p>
+                <div className="mt-3 space-y-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                      {t('Blood Group')}
+                    </label>
+                    <input
+                      type="text"
+                      value={bloodGroup}
+                      onChange={(event) => {
+                        setBloodGroup(event.target.value)
+                        setEmergencySaved(false)
+                      }}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-[#142D4E] outline-none focus:border-[#0D9488]"
+                      placeholder={t('e.g., A+, O-, AB+')}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                      {t('Allergies')}
+                    </label>
+                    <input
+                      type="text"
+                      value={allergies}
+                      onChange={(event) => {
+                        setAllergies(event.target.value)
+                        setEmergencySaved(false)
+                      }}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-[#142D4E] outline-none focus:border-[#0D9488]"
+                      placeholder={t('e.g., Penicillin, Latex')}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                      {t('Emergency Contact')}
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      value={contact}
+                      onChange={(event) => {
+                        setContact(event.target.value)
+                        setEmergencySaved(false)
+                        setEmergencyError('')
+                      }}
+                      aria-invalid={Boolean(emergencyError)}
+                      className={`w-full rounded-xl border px-3 py-2 text-sm text-[#142D4E] outline-none ${
+                        emergencyError
+                          ? 'border-red-400 focus:border-red-500'
+                          : 'border-slate-200 focus:border-[#0D9488]'
+                      }`}
+                      placeholder={t('e.g., +91 98765 43210')}
+                    />
+                    {emergencyError && (
+                      <p role="alert" className="mt-1.5 text-[11px] font-medium text-red-600">
+                        {t(emergencyError as TranslationKey)}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void saveEmergencyCard()
+                    }}
+                    disabled={emergencySaving}
+                    aria-busy={emergencySaving}
+                    className="w-full rounded-xl bg-[#0D9488] px-4 py-2.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:bg-slate-300"
+                  >
+                    {emergencySaving ? t('Saving…') : t('Save Changes')}
+                  </button>
+                  {emergencySaved && (
+                    <p className="text-[11px] font-medium text-[#0F766E]">
+                      {t('Saved — the QR card now shows the updated details.')}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#0F766E]">
+                    <Users size={14} />
+                    {t('Family Members')}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFamilyActionError('')
+                      setFamilyAddOpen(true)
+                    }}
+                    disabled={familyAdding}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#F0FBFA] px-2.5 py-1.5 text-[10px] font-bold text-[#0F766E] disabled:opacity-60"
+                  >
+                    <Plus size={13} />
+                    {t('Add Member')}
+                  </button>
+                </div>
+                <div className="mt-3 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectFamilyMember('')}
+                    aria-pressed={!selectedMemberId}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition-colors ${
+                      !selectedMemberId
+                        ? 'border-[#0D9488]/40 bg-[#F0FBFA] text-[#0F766E]'
+                        : 'border-slate-200 bg-white text-[#142D4E]'
+                    }`}
+                  >
+                    <span className="min-w-0">
+                      <span className="block truncate">
+                        {selfProfile.full_name || patientName || t('Self')}
+                      </span>
+                      <span className="mt-0.5 block text-[10px] font-medium text-slate-500">
+                        {t('Self')}
+                      </span>
+                    </span>
+                    {!selectedMemberId && <Check size={15} className="shrink-0" />}
+                  </button>
+                  {visibleFamilyMembers.map((member) => {
+                    const active = member.id === selectedMemberId
+                    return (
+                      <button
+                        key={member.id}
+                        type="button"
+                        onClick={() => void handleSelectFamilyMember(member.id)}
+                        aria-pressed={active}
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition-colors ${
+                          active
+                            ? 'border-[#0D9488]/40 bg-[#F0FBFA] text-[#0F766E]'
+                            : 'border-slate-200 bg-white text-[#142D4E]'
+                        }`}
+                      >
+                        <span className="min-w-0">
+                          <span className="block truncate">{member.full_name}</span>
+                          <span className="mt-0.5 block text-[10px] font-medium text-slate-500">
+                            {t((member.relationship_label ?? 'SELF') as TranslationKey)}
+                          </span>
+                        </span>
+                        {active && <Check size={15} className="shrink-0" />}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_2px_10px_rgba(20,45,78,0.04)]">
+                <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#0F766E]">
+                  <Languages size={14} />
+                  {t('Language')}
+                </p>
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  {LANGUAGE_OPTIONS.map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      lang={option.value}
+                      onClick={() => setLang(option.value)}
+                      aria-pressed={lang === option.value}
+                      title={option.nativeLabel}
+                      className={`flex min-h-[48px] flex-col items-center justify-center rounded-xl border px-2 py-1.5 text-xs transition-colors ${
+                        lang === option.value
+                          ? 'border-[#0D9488] bg-[#0D9488] font-bold text-white'
+                          : 'border-slate-200 bg-white font-semibold text-slate-600'
+                      }`}
+                    >
+                      <span>{option.value.toUpperCase()}</span>
+                      <span
+                        className={`mt-0.5 text-[10px] ${
+                          lang === option.value ? 'text-white/80' : 'text-slate-400'
+                        }`}
+                      >
+                        {option.nativeLabel}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  void handleMobileSignOut()
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-bold text-red-600"
+              >
+                <LogOut size={15} />
+                {t('Sign Out')}
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {scannerOpen && (
+        <div
+          className="fixed inset-0 z-[110] flex items-end justify-center bg-[#0B1F36]/70 backdrop-blur-sm sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Scan Doctor Clinic Table QR to Get Token & Share Reports')}
+        >
+          <div className="flex max-h-[94vh] w-full max-w-md flex-col overflow-y-auto rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl">
+            <div className="sticky top-0 z-10 border-b border-slate-100 bg-white px-4 pb-3 pt-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="flex items-center gap-1.5 text-sm font-bold text-[#142D4E]">
+                    <QrCode size={16} className="text-[#0D9488]" />
+                    {t('SCAN QR')}
+                  </p>
+                  <p className="mt-1 text-xs leading-snug text-slate-500">
+                    {t('Scan Doctor Clinic Table QR to Get Token & Share Reports')}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeMobileScanner}
+                  aria-label={t('Close')}
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+                <button
+                  type="button"
+                  onClick={() => changeScannerMode('checkin')}
+                  aria-pressed={scannerMode === 'checkin'}
+                  className={`inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-[11px] font-bold leading-tight transition-colors ${
+                    scannerMode === 'checkin'
+                      ? 'bg-white text-[#0F766E] shadow-sm'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  <QrCode size={14} className="shrink-0" />
+                  <span className="truncate">{t('Fast Token Check-In')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => changeScannerMode('share')}
+                  aria-pressed={scannerMode === 'share'}
+                  className={`inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-[11px] font-bold leading-tight transition-colors ${
+                    scannerMode === 'share'
+                      ? 'bg-white text-[#0F766E] shadow-sm'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  <Share2 size={14} className="shrink-0" />
+                  <span className="truncate">{t('Share Past Rx/Reports')}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-4 p-4">
+              {scannerResult ? (
+                <div className="rounded-2xl border border-[#0D9488]/30 bg-[#F0FBFA] p-5 text-center">
+                  <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#0D9488] text-white">
+                    <Check size={24} />
+                  </span>
+                  <p className="mt-3 text-sm font-bold leading-snug text-[#142D4E]">
+                    {scannerResult.mode === 'checkin'
+                      ? t('Check-in confirmed at {clinic}.', { clinic: scannerResult.clinicName })
+                      : t('Past prescriptions and reports shared with {doctor}.', {
+                          doctor: scannerResult.doctorName,
+                        })}
+                  </p>
+                  {scannerResult.mode === 'checkin' && scannerResult.token && (
+                    <div className="mt-3 rounded-xl bg-white p-3 shadow-sm">
+                      <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">
+                        {t('Token')}
+                      </p>
+                      <p className="mt-0.5 text-3xl font-black text-[#142D4E]">
+                        {scannerResult.token}
+                      </p>
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        {scannerResult.doctorName}
+                      </p>
+                    </div>
+                  )}
+                  <div className="mt-4 space-y-2">
+                    {scannerResult.mode === 'checkin' ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closeMobileScanner()
+                          selectWorkspaceTab('health')
+                        }}
+                        className="w-full rounded-xl bg-[#0D9488] px-4 py-2.5 text-xs font-bold text-white"
+                      >
+                        {t('View Token')}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={closeMobileScanner}
+                        className="w-full rounded-xl bg-[#0D9488] px-4 py-2.5 text-xs font-bold text-white"
+                      >
+                        {t('Done')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={resetScannerForAnother}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-[#0D9488]"
+                    >
+                      {t('Scan another QR')}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="relative h-56 overflow-hidden rounded-2xl border border-slate-200 bg-[#0B1F36]">
+                    <video
+                      ref={scannerVideoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      className={`h-full w-full object-cover ${
+                        scannerCameraState === 'live' ? 'opacity-100' : 'opacity-0'
+                      }`}
+                    />
+                    {scannerCameraState !== 'live' && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center px-5 text-center text-white">
+                        {scannerCameraState === 'starting' ? (
+                          <>
+                            <Camera size={28} className="text-white/70" />
+                            <p className="mt-2 text-xs font-semibold text-white/80">
+                              {t('Starting camera...')}
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <CameraOff size={28} className="text-white/70" />
+                            <p className="mt-2 text-xs font-semibold leading-snug text-white/85">
+                              {scannerCameraError ||
+                                t('Camera unavailable. Enter the clinic code manually.')}
+                            </p>
+                          </>
+                        )}
+                      </div>
+                    )}
+                    {scannerCameraState === 'live' && !scannerBusy && (
+                      <>
+                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/20">
+                          <div className="relative h-40 w-40 rounded-2xl border-2 border-white/90 shadow-[0_0_0_9999px_rgba(11,31,54,0.35)]">
+                            <span className="absolute inset-x-6 top-1/2 h-0.5 -translate-y-1/2 bg-[#2DD4BF]/90 shadow-[0_0_12px_rgba(45,212,191,0.9)]" />
+                          </div>
+                        </div>
+                        <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1.5 bg-gradient-to-t from-black/70 to-transparent px-3 pb-3 pt-8 text-[11px] font-semibold text-white">
+                          <ScanLine size={14} />
+                          {t('Scanning QR...')}
+                        </div>
+                      </>
+                    )}
+                    {scannerBusy && (
+                      <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-[#0B1F36]/85 text-center text-white">
+                        <span className="h-7 w-7 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                        <p className="mt-2 text-xs font-semibold">
+                          {scannerMode === 'checkin' ? t('Checking in...') : t('Sharing...')}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  {scannerError && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs font-medium text-red-700"
+                    >
+                      {scannerError}
+                    </div>
+                  )}
+
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      {t('Enter clinic code manually')}
+                    </p>
+                    <div className="mt-2 flex gap-2">
+                      <input
+                        value={scannerManualCode}
+                        onChange={(event) => {
+                          setScannerManualCode(event.target.value)
+                          if (scannerError) setScannerError('')
+                        }}
+                        placeholder={t('Clinic code or QR link')}
+                        aria-label={t('Clinic code or QR link')}
+                        className="h-10 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-sm text-[#142D4E] outline-none focus:border-[#0D9488]"
+                      />
+                      <button
+                        type="button"
+                        onClick={submitScannerManual}
+                        disabled={scannerBusy}
+                        className="shrink-0 rounded-xl bg-[#0D9488] px-3.5 py-2 text-xs font-bold text-white disabled:opacity-60"
+                      >
+                        {scannerBusy
+                          ? scannerMode === 'checkin'
+                            ? t('Checking in...')
+                            : t('Sharing...')
+                          : scannerMode === 'checkin'
+                            ? t('Check In')
+                            : t('Share Reports')}
+                      </button>
+                    </div>
+                    <p className="mt-2 text-[10px] text-slate-400">
+                      {t('Or paste the full clinic QR link')}
+                    </p>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>

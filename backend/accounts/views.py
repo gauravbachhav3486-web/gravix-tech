@@ -157,6 +157,7 @@ class RegisterView(APIView):
                     full_name=full_name,
                     medical_system=data.get('medical_system', 'ALLOPATHY'),
                     specialty=data.get('specialty', 'General Physician'),
+                    qualification=(data.get('qualification') or '').strip()[:150],
                     council_reg_no=council_reg_no,
                     consultation_fee=data.get('consultation_fee', '300.00'),
                     verification_status=DoctorProfile.VerificationStatus.PENDING,
